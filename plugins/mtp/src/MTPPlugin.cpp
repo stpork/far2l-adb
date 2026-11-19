@@ -2600,11 +2600,10 @@ bool MTPPlugin::RenameSelectedItem() {
                 return true;
         }
 
-        // MoveObject preserves the source basename. Stage a replacement or renamed move
-        // so a collision with that intermediate name cannot affect another object.
-        auto mv = approved_handle || new_name != old_name
-            ? proto::Status::Failure(proto::ErrorCode::Unsupported, "Move requires staging")
-            : _backend->MoveObject(handle, dst_storage, dst_parent);
+        auto mv = ReplaceApprovedMtpObject(*_backend, dst_kids.value, dst_storage,
+                                           new_name, approved_handle, AsideName(new_name), [&]() {
+            return MoveMtpObjectAs(*_backend, src_stat.value, dst_storage, dst_parent, new_name);
+        });
         if (mv.ok) {
             RefreshPanel();
             return true;
@@ -3310,30 +3309,13 @@ WorkUnit MTPPlugin::MakeDeviceCopyMoveUnit(const DeviceCopyItem& it,
         const std::string dst_name = it.target_name.empty() ? it.stat.name : it.target_name;
         const bool renaming = !it.target_name.empty() && it.target_name != it.stat.name;
         auto st = ReplaceMtpObject(*ctx.dst->_backend, it.overwrite ? &*it.overwrite : nullptr, AsideName(dst_name), [&]() {
-            // Rename before MoveObject so it lands at the requested name even
-            // when replacing a differently named object in the destination.
-            const bool pre_rename = renaming && ctx.move;
-            if (pre_rename) {
-                auto renamed = _backend->Rename(it.handle, dst_name);
-                if (!renamed.ok) return renamed;
-            }
             tr.PinNearDone(dst_name);
-            proto::Status status;
-            if (ctx.move) {
-                status = _backend->MoveObject(it.handle, ctx.dst_storage, ctx.dst_parent);
-            } else {
-                auto copied = _backend->CopyObject(it.handle, ctx.dst_storage, ctx.dst_parent);
-                status = copied.ok ? proto::OkStatus()
-                    : proto::Status::Failure(copied.code, copied.message, copied.retryable);
-                if (copied.ok && renaming) {
-                    status = _backend->Rename(copied.value, dst_name);
-                }
-            }
-            if (!status.ok && pre_rename) {
-                auto restored = _backend->Rename(it.handle, it.stat.name);
-                if (!restored.ok) return restored;
-            }
-            return status;
+            if (ctx.move)
+                return MoveMtpObjectAs(*_backend, it.stat, ctx.dst_storage, ctx.dst_parent, dst_name);
+            auto copied = _backend->CopyObject(it.handle, ctx.dst_storage, ctx.dst_parent);
+            if (!copied.ok)
+                return proto::Status::Failure(copied.code, copied.message, copied.retryable);
+            return renaming ? _backend->Rename(copied.value, dst_name) : proto::OkStatus();
         });
         if (st.ok) {
             return 0;
