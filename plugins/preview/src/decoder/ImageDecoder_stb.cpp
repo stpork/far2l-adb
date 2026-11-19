@@ -1,0 +1,91 @@
+#include "ImageDecoder.h"
+#include "../PreviewLog.h"
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+// Detection of CPU architecture for SIMD acceleration
+#if defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(__aarch64__)
+	#define STBI_NEON
+	#define STBIR_NEON
+#elif defined(__SSE2__) || defined(_M_X64) || defined(_M_IX86)
+	#define STBI_SSE2
+	#define STBIR_SSE2
+#endif
+
+#define STBI_MAX_DIMENSIONS 16384
+#define STB_IMAGE_IMPLEMENTATION
+#include "external/stb_image.h"
+
+#define STB_IMAGE_RESIZE_IMPLEMENTATION
+#include "external/stb_image_resize2.h"
+
+#include "../Image.h"
+
+class StbImageDecoder : public ImageDecoder {
+public:
+	const char* Name() const override { return "stb_image"; }
+
+	bool CanHandle(const char* ext) const override
+	{
+		if (!ext) return false;
+		static const char* supported[] = {
+			"jpg", "jpeg", "png", "bmp", "tga", "psd", "gif", "hdr", "pic", "pnm"
+		};
+		for (const auto& s : supported) {
+			if (strcasecmp(ext, s) == 0) return true;
+		}
+		return false;
+	}
+
+	bool Decode(const std::string& path, Image& out, ImageDecodeInfo& info,
+	            int maxPixelSize, const DecodeCancelFlag* cancel) override
+	{
+		if (DecodeCancelled(cancel)) return false;
+		DBG("Decoding via STB (Crossplatform): %s", path.c_str());
+		int width, height, channels;
+		info = {};
+		info.orientation = ExifHelpers::ReadExifOrientation(path);
+
+		// Load image info first to check dimensions and enforce pixel cap
+		if (!stbi_info(path.c_str(), &width, &height, &channels)) {
+			return false;
+		}
+		if ((uint64_t)width * height > kMaxImagePixels) return false;
+		info.sourceWidth = width;
+		info.sourceHeight = height;
+
+		// Calculate scaled dimensions if maxPixelSize is specified
+		int targetWidth = width;
+		int targetHeight = height;
+		if (maxPixelSize > 0 && (width > maxPixelSize || height > maxPixelSize)) {
+			float scale = (float)maxPixelSize / (float)std::max(width, height);
+			targetWidth = std::max(1, (int)(width * scale));
+			targetHeight = std::max(1, (int)(height * scale));
+		}
+
+		// Load the image. stb_image can convert to RGB (3 channels) automatically.
+		struct StbImageFree { void operator()(unsigned char* p) const { if (p) stbi_image_free(p); } };
+		std::unique_ptr<unsigned char, StbImageFree> data(stbi_load(path.c_str(), &width, &height, &channels, 3));
+		if (!data) return false;
+		if (DecodeCancelled(cancel)) return false;
+
+		out.Resize(targetWidth, targetHeight, 3);
+		if (targetWidth != width || targetHeight != height) {
+			stbir_resize_uint8_linear(data.get(), width, height, 0,
+			                          (unsigned char*)out.Data(), targetWidth, targetHeight, 0,
+			                          STBIR_RGB);
+		} else {
+			memcpy(out.Data(), data.get(), (size_t)width * height * 3);
+		}
+
+		info.fullResolution = (out.Width() == info.sourceWidth && out.Height() == info.sourceHeight);
+		return true;
+	}
+};
+
+void CreateCrossPlatformDecoders(std::vector<std::shared_ptr<ImageDecoder>>& decoders)
+{
+	decoders.push_back(std::make_shared<StbImageDecoder>());
+}
