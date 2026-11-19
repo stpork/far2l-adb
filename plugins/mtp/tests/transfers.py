@@ -39,10 +39,10 @@ struct WorkUnit {
 };
 struct Backend {
  bool NamesEqual(uint32_t,const std::string& a,const std::string& b){return !strcasecmp(a.c_str(),b.c_str());}
- std::map<uint32_t,proto::ObjectEntry> objects;unsigned uploads=0; bool fail_rename=false, fail_delete=false, fail_upload=false;
+ std::map<uint32_t,proto::ObjectEntry> objects;unsigned uploads=0; bool supports_move=false; bool fail_rename=false, fail_delete=false, fail_upload=false;
  proto::Status Rename(uint32_t h,const std::string& s){if(fail_rename)return proto::Status::Failure(proto::ErrorCode::Io,"rename failed");objects[h].name=s;return proto::OkStatus();}
  proto::Status Delete(uint32_t h,bool){if(fail_delete)return proto::Status::Failure(proto::ErrorCode::Io,"delete failed");objects.erase(h);return proto::OkStatus();}
- proto::Status MoveObject(uint32_t,uint32_t,uint32_t){return proto::Status::Failure(proto::ErrorCode::Unsupported,"no MoveObject");}
+ proto::Status MoveObject(uint32_t h,uint32_t,uint32_t parent){if(supports_move){objects[h].parent=parent;return proto::OkStatus();}return proto::Status::Failure(proto::ErrorCode::Unsupported,"no MoveObject");}
  proto::Result<uint32_t> CopyObject(uint32_t,uint32_t,uint32_t){return proto::Result<uint32_t>::Failure(proto::ErrorCode::Unsupported,"no CopyObject");}
  proto::Result<std::vector<proto::ObjectEntry>> ListChildren(uint32_t,uint32_t parent){std::vector<proto::ObjectEntry> v;for(auto& p:objects)if(p.second.parent==parent)v.push_back(p.second);return proto::Result<decltype(v)>::Success(v);}
  proto::Result<uint32_t> MakeDirectory(const std::string&,uint32_t,uint32_t){return proto::Result<uint32_t>::Success(42);}
@@ -85,6 +85,14 @@ int main(int argc,char** argv){
  assert(replace(0,{}).ok && replace(2,{dst}).ok);
  assert(!p._backend->objects.count(2) && p._backend->objects.count(3));
  p._backend->objects[2]=dst;
+ assert(!MoveMtpObjectAs(*p._backend,src,1,0,"new").ok && p._backend->objects.at(1).name==src.name);
+ auto sibling=src;sibling.handle=4;sibling.name="NEW";p._backend->objects[4]=sibling;
+ p._backend->supports_move=true;
+ assert(!MoveMtpObjectAs(*p._backend,src,1,0,"new").ok && p._backend->objects.at(1).name==src.name);
+ p._backend->objects.erase(4);
+ assert(MoveMtpObjectAs(*p._backend,src,1,0,"new").ok);
+ assert(p._backend->objects.at(1).name=="new" && p._backend->objects.at(1).parent==0);
+ p._backend->objects.at(1)=src;
  proto::CancellationSource cs;
  auto status=p.UploadRecursive(argv[1],"folder",1,0,cs.Token(),&cs,&tr);
  printf("MTP directory with regular file+symlink: success=%d uploaded_entries=%u (expected 2 or explicit rejection)\n",status.ok,p._backend->uploads);

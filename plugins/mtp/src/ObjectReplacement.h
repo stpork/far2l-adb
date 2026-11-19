@@ -56,3 +56,28 @@ proto::Status ReplaceApprovedMtpObject(Backend& backend, const Children& childre
         return proto::Status::Failure(proto::ErrorCode::NotFound, "Approved destination disappeared");
     return ReplaceMtpObject(backend, existing, aside, action);
 }
+
+// MoveObject keeps the basename. If it must change, rename in the source folder
+// first, protecting any sibling and restoring the original name on failure.
+template<class Backend>
+proto::Status MoveMtpObjectAs(Backend& backend, const proto::ObjectEntry& src,
+                              uint32_t storage, uint32_t parent, const std::string& name)
+{
+    if (name == src.name) return backend.MoveObject(src.handle, storage, parent);
+    auto siblings = backend.ListChildren(src.storage_id, src.parent);
+    if (!siblings.ok) return proto::Status::Failure(siblings.code, siblings.message);
+    for (const auto& sibling : siblings.value) {
+        if (sibling.handle != src.handle && backend.NamesEqual(src.storage_id, sibling.name, name))
+            return proto::Status::Failure(proto::ErrorCode::Unsupported, "Rename requires host staging");
+    }
+    auto renamed = backend.Rename(src.handle, name);
+    if (!renamed.ok) return renamed;
+    auto moved = backend.MoveObject(src.handle, storage, parent);
+    if (!moved.ok) {
+        auto restored = backend.Rename(src.handle, src.name);
+        if (!restored.ok)
+            return proto::Status::Failure(proto::ErrorCode::Io,
+                restored.message + "; source retained as " + name);
+    }
+    return moved;
+}
