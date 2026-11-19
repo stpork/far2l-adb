@@ -703,6 +703,15 @@ else()
         " COMPONENT system)
 endif()
 
+if (NOT DEFINED PREVIEW OR PREVIEW)
+    message(STATUS "PREVIEW plugin enabled")
+    add_subdirectory (plugins/preview)
+else()
+    message(STATUS "${ColorRed}PREVIEW plugin disabled due to PREVIEW=${PREVIEW}${ColorNormal}")
+    install(CODE "
+        execute_process(COMMAND rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/preview/plug/preview.far-plug-wide)
+        " COMPONENT system)
+endif()
 ##############################
 # common install directives
 
