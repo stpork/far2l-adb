@@ -1,10 +1,5 @@
-include(BundleUtilities)
+include("@CMAKE_SOURCE_DIR@/packaging/osx/BundleDependencies.cmake")
 
-# By default CMake assumes that all executables are contained in Contents/MacOS folder,
-# so fixing up executable files belonging to plugins doesn't work. So some han..
-# manual job must be done to fixup plugins.
-
-# STEP 1: manually find and fixup plugins files
 set(BU_CHMOD_BUNDLE_ITEMS TRUE)
 set(APP_INSTALL_DIR "${CMAKE_INSTALL_PREFIX}/@APP_NAME@.app")
 get_filename_component(APP_INSTALL_REAL "${APP_INSTALL_DIR}" REALPATH)
@@ -15,8 +10,24 @@ endif()
 if(CMAKE_INSTALL_DO_STRIP OR CPACK_STRIP_FILES)
     message(FATAL_ERROR "Do not use install --strip or CPACK_STRIP_FILES: far2l needs local symbols for crash logs")
 endif()
+if(IS_SYMLINK "${APP_INSTALL_DIR}/Contents")
+    message(FATAL_ERROR "Cannot package an app with a symlinked Contents directory")
+endif()
+# The app install excludes Frameworks. Regenerate it from this build's dependencies.
+file(REMOVE_RECURSE "${APP_INSTALL_DIR}/Contents/Frameworks")
+
+# Remove only links made by the old packager when reinstalling into an existing app.
+file(GLOB OLD_FRAMEWORK_LINKS "${APP_INSTALL_DIR}/Contents/MacOS/Plugins/*/Frameworks")
+foreach(OLD_LINK ${OLD_FRAMEWORK_LINKS})
+    if(IS_SYMLINK "${OLD_LINK}")
+        file(READ_SYMLINK "${OLD_LINK}" OLD_TARGET)
+        if(OLD_TARGET STREQUAL "../../../Frameworks")
+            file(REMOVE "${OLD_LINK}")
+        endif()
+    endif()
+endforeach()
 file(GLOB_RECURSE PLUGINS "${APP_INSTALL_DIR}/**/*.far-plug*" "${APP_INSTALL_DIR}/**/*.so")
-fixup_bundle("${APP_INSTALL_DIR}" "${PLUGINS}" "" IGNORE_ITEM "python;python3;python3.8;Python;.Python")
+far2l_fixup_bundle("${APP_INSTALL_DIR}" "${PLUGINS}")
 
 # BundleUtilities ignores Python helpers together with the framework library.
 # Relocate the nested launcher too, so it cannot fall back to Homebrew's copy.
@@ -38,20 +49,15 @@ foreach(PYTHON_HELPER ${PYTHON_HELPERS})
             message(FATAL_ERROR "Cannot relocate bundled Python launcher")
         endif()
     endif()
-endforeach()
-
-# STEP 2:
-# Unfortunately cmake's fixup_bundle doesnt know about @loader_path and previous solution
-# for plugins created incorrect dependencies in copied into Frameworks libraries.
-# So here is stupidly simple workaround: create Frameworks symlink in eaach plugin's dir
-# that relatively point to main bundle's Frameworks.
-file(GLOB PLUGINDIRS "${APP_INSTALL_DIR}/Contents/MacOS/Plugins/*")
-foreach(PLUGINDIR ${PLUGINDIRS})
-	execute_process(COMMAND ln -sfn ../../../Frameworks "${PLUGINDIR}/Frameworks"
-        RESULT_VARIABLE SYMLINK_RESULT)
-    if(NOT SYMLINK_RESULT EQUAL 0)
-        message(FATAL_ERROR "Cannot create plugin Frameworks symlink")
-    endif()
+    get_item_rpaths("${PYTHON_HELPER}" PYTHON_HELPER_RPATHS)
+    foreach(PYTHON_RPATH ${PYTHON_HELPER_RPATHS})
+        execute_process(COMMAND /usr/bin/install_name_tool -delete_rpath "${PYTHON_RPATH}" "${PYTHON_HELPER}"
+            RESULT_VARIABLE PYTHON_RPATH_RESULT)
+        if(NOT PYTHON_RPATH_RESULT EQUAL 0)
+            message(FATAL_ERROR "Cannot remove bundled Python launcher build rpath")
+        endif()
+    endforeach()
+    unset(PYTHON_HELPER_RPATHS)
 endforeach()
 
 # Archive symbols before removing debug-map entries from the packaged copy.
@@ -61,6 +67,14 @@ execute_process(COMMAND "@Python3_EXECUTABLE@" "@CMAKE_SOURCE_DIR@/packaging/osx
     RESULT_VARIABLE SYMBOLS_RESULT)
 if(NOT SYMBOLS_RESULT EQUAL 0)
     message(FATAL_ERROR "macOS symbol preparation failed")
+endif()
+
+# Check the final binaries after relocation and symbol preparation, before signing.
+execute_process(COMMAND "@Python3_EXECUTABLE@" "@CMAKE_SOURCE_DIR@/packaging/osx/verify_dependencies.py"
+    --app "${APP_INSTALL_DIR}"
+    RESULT_VARIABLE DEPENDENCIES_RESULT)
+if(NOT DEPENDENCIES_RESULT EQUAL 0)
+    message(FATAL_ERROR "macOS bundle dependency verification failed")
 endif()
 
 set(CODESIGN_CERT "$ENV{FAR2L_CODESIGN_CERT}")

@@ -1,0 +1,43 @@
+include(BundleUtilities)
+
+# BundleUtilities collects and copies the dependency graph, but fixup_bundle()
+# gives every reference the main executable's @executable_path. Use its item
+# API instead, with references relative to the Mach-O that actually loads them.
+function(far2l_fixup_bundle_item item keys exepath)
+    get_filename_component(loader_dir "${item}" DIRECTORY)
+    foreach(key ${keys})
+        file(RELATIVE_PATH relative "${loader_dir}" "${${key}_RESOLVED_EMBEDDED_ITEM}")
+        set(${key}_EMBEDDED_ITEM "@loader_path/${relative}")
+    endforeach()
+    fixup_bundle_item("${item}" "${exepath}" "")
+endfunction()
+
+function(far2l_fixup_bundle app plugins)
+    get_bundle_and_executable("${app}" bundle executable valid)
+    if(NOT valid)
+        message(FATAL_ERROR "Not an application bundle: ${app}")
+    endif()
+    get_filename_component(exepath "${executable}" DIRECTORY)
+    get_bundle_keys("${app}" "${plugins}" "" keys
+        IGNORE_ITEM "python;python3;python3.8;Python;.Python")
+
+    foreach(key ${keys})
+        if("${${key}_COPYFLAG}" STREQUAL "2")
+            link_resolved_item_into_bundle("${${key}_RESOLVED_ITEM}" "${${key}_RESOLVED_EMBEDDED_ITEM}")
+        elseif(${${key}_COPYFLAG})
+            message(STATUS "Bundling ${${key}_RESOLVED_ITEM}")
+            if("${${key}_ITEM}" MATCHES "[^/]+\\.framework/")
+                copy_resolved_framework_into_bundle("${${key}_RESOLVED_ITEM}" "${${key}_RESOLVED_EMBEDDED_ITEM}")
+            else()
+                copy_resolved_item_into_bundle("${${key}_RESOLVED_ITEM}" "${${key}_RESOLVED_EMBEDDED_ITEM}")
+            endif()
+        endif()
+    endforeach()
+
+    foreach(key ${keys})
+        if(NOT "${${key}_COPYFLAG}" STREQUAL "2")
+            far2l_fixup_bundle_item("${${key}_RESOLVED_EMBEDDED_ITEM}" "${keys}" "${exepath}")
+        endif()
+    endforeach()
+    clear_bundle_keys(keys)
+endfunction()

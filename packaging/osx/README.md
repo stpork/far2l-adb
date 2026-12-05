@@ -62,8 +62,33 @@ linked or bundled. The GCC fallback and non-macOS printing paths retain them.
 Colorer HRC files remain unpacked and editable.
 Python imports do not write bytecode caches inside the signed macOS bundle.
 
-Run the packaging regression checks on macOS:
+Private Mach-O references (including NetRocks brokers and bundled libraries)
+use `@loader_path` relative to the image containing the reference. Plugins do
+not need `Frameworks` symlinks. CMake's BundleUtilities collects and copies the
+dependency graph; its per-item API relocates each image before signing.
+Each app install regenerates `Contents/Frameworks` from the current dependency
+graph, so reinstalling also removes obsolete bundled libraries.
+Packaging checks every Mach-O file and every architecture slice after symbol
+preparation. It rejects missing libraries, CPU architecture mismatches, paths
+or symlinks escaping the app, and references or rpaths pointing to the build
+machine. Only `/usr/lib` and `/System/Library` dependencies remain external.
+
+Run the packaging regression checks (the relocation and symbol tests require macOS):
 
 ```sh
+python3 -B testing/macos/test_bundle_dependencies.py
 python3 -B testing/macos/test_package_symbols.py
 ```
+
+The dependency verifier itself uses only Python's standard library. It can
+inspect a prepared `.app` on macOS, Linux or BSD without running its binaries:
+
+```sh
+python3 -B packaging/osx/verify_dependencies.py --app /path/to/far2l.app
+```
+
+This validates the packager's contract: private references must be relative
+to `@loader_path`, and the referenced Mach-O must contain the required CPU
+architecture. It does not test OS/API compatibility or libraries opened by
+name at runtime. App relocation/signing remains a macOS installation step;
+the Linux and BSD ELF build/install paths do not invoke it.

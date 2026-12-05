@@ -33,8 +33,8 @@ and terminal graphics support for far2l.
    #Tab# / #End#              Rotate 90° clockwise
    #Shift+Tab# / #Home#       Rotate 90° counter-clockwise
    #Shift+Home# / #End#       Fine rotate 1° (CCW / CW)
-   #F7# / #H#                 Mirror horizontally
-   #F8# / #V#                 Mirror vertically
+   #F6# / #H#                 Mirror horizontally
+   #F7# / #V#                 Mirror vertically
    #Mouse Right Click#      Rotate 90° clockwise
 
  #File Selection & Tagging#
@@ -50,6 +50,19 @@ and terminal graphics support for far2l.
    #Enter# / #O#              Open file in default OS application
    #F9#                     Open Preview Configuration dialog
    #F1#                     Show this Help cheat sheet
+   #F2#                     Rename current file without overwriting
+   #F3#                     Built-in Far text/hex viewer
+   #F4#                     Built-in Far text editor
+   #F8# / #Del#               Delete using the Far Trash setting
+   #Shift+F8#               Delete only the current file
+   #Shift+Del#              Delete permanently, bypassing Trash
+
+ The plugin draws the function-key row using Far's colors. Frame
+hints remain; Help is shown on F1 in the key bar. Rename/delete
+require a normal local file panel. Editing extracted plugin
+files is disabled. F4 is a text editor: saving binary image data
+can corrupt it. After cancellation or an operation, Preview
+resumes with the remaining files; the last deletion closes it.
 
 ^#DETAILED HELP TOPICS#
 
@@ -148,8 +161,8 @@ $ #Rotation & Mirroring#
    #Shift+End#               Fine rotate 1° clockwise
    #Tab#                     Rotate 90° clockwise
    #Shift+Tab#               Rotate 90° counter-clockwise
-   #F7# / #H#                Mirror horizontally
-   #F8# / #V#                Mirror vertically
+   #F6# / #H#                Mirror horizontally
+   #F7# / #V#                Mirror vertically
    #Mouse Right Click#       Rotate image clockwise
 
  Images with EXIF orientation metadata are automatically rotated

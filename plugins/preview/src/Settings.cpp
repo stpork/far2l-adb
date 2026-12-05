@@ -76,7 +76,7 @@ const wchar_t *Settings::Msg(int msgId)
 		L"PgUp/PgDn",                        // M_HINT_NAVIGATE
 		L"+/-/arrows",                       // M_HINT_PAN
 		L"Ins/Space/BS",                     // M_HINT_SELECTION
-		L"Enter/Esc/F1",                     // M_HINT_OTHER
+		L"Enter/Esc",                        // M_HINT_OTHER
 		L"&Enable plugin",                   // M_TEXT_ENABLEPLUGIN
 		L"Apply EXIF &orientation",          // M_TEXT_USEORIENTATION
 		L"&Open with Enter",                 // M_TEXT_OPENBYENTER
@@ -105,6 +105,27 @@ const wchar_t *Settings::Msg(int msgId)
 		L"Invalid file",                     // M_ERR_BAD_FILE
 		L"Bad screen layout",                // M_ERR_BAD_GRID
 		L"Failed to copy image",             // M_FAILED_COPY
+		L"Help",                             // M_KEY_HELP
+		L"Rename",                           // M_KEY_RENAME
+		L"View",                             // M_KEY_VIEW
+		L"Edit",                             // M_KEY_EDIT
+		L"FullScr",                          // M_KEY_FULLSCREEN
+		L"Flip ↔",                           // M_KEY_FLIP_H
+		L"Flip ↕",                           // M_KEY_FLIP_V
+		L"Delete",                           // M_KEY_DELETE
+		L"Setup",                            // M_KEY_SETUP
+		L"Quit",                             // M_KEY_QUIT
+		L"This operation requires the original local file panel.", // M_OPERATION_UNAVAILABLE
+		L"File operation failed:",           // M_FILE_ACTION_FAILED
+		L"New filename in the current directory:", // M_RENAME_PROMPT
+		L"Enter a filename without a directory path.", // M_INVALID_FILENAME
+		L"Cannot move the file to Trash. The file has not been permanently deleted.", // M_TRASH_UNAVAILABLE
+		L"Move these files to Trash?",       // M_CONFIRM_TRASH
+		L"Permanently delete these files?",   // M_CONFIRM_DELETE
+		L"Move to Trash",                    // M_MOVE_TO_TRASH
+		L"Delete permanently",               // M_DELETE_PERMANENTLY
+		L"Preview deletes regular files and symbolic links only.", // M_FILES_ONLY
+		L"Delete this read-only file?",      // M_CONFIRM_READONLY
 	};
 	if (msgId >= 0 && msgId < (int)(sizeof(default_msgs)/sizeof(default_msgs[0]))) {
 		return default_msgs[msgId];

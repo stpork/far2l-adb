@@ -18,6 +18,7 @@ find_package(Threads REQUIRED)
 set(SOURCES
     src/Plugin.cpp
     src/Settings.cpp
+    src/FileActions.cpp
     src/Image.cpp
     src/ImageView.cpp
     src/ImageAtFull.cpp
@@ -39,7 +40,7 @@ set(PREVIEW_OPT_DEFS "")
 set(PREVIEW_OPT_INCDIRS "")
 
 if(APPLE)
-    list(APPEND SOURCES src/decoder/ImageDecoder_mac.cpp src/decoder/VideoDecoder_mac.mm src/ImageClipboard_mac.mm)
+    list(APPEND SOURCES src/decoder/ImageDecoder_mac.cpp src/decoder/VideoDecoder_mac.mm src/ImageClipboard_mac.mm src/FileActions_mac.mm)
     find_library(APPKIT AppKit REQUIRED)
     find_library(FOUNDATION Foundation REQUIRED)
     find_library(IMAGEIO ImageIO REQUIRED)

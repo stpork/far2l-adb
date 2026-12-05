@@ -113,6 +113,7 @@ class ImageView
 protected:
 	virtual void DenoteInfoAndPan(const std::string &info, const std::string &pan);
 	bool CurFileSelected() const { return _all_files[_cur_file].second; }
+	void Resume() { DenoteState(); }
 
 public:
 	ImageView(size_t initial_file, const std::vector<std::pair<std::string, bool> > &all_files);
@@ -129,9 +130,15 @@ public:
 	// Returns true if the image was upgraded and re-rendered.
 	bool ApplyPendingFullRes();
 
-	// Preload image for compact frame mode (returns false on error)
-	bool Preload();
+	// Preload for a compact frame or to find a viewable replacement after deletion.
+	bool Preload(bool skip_unviewable = false);
 	bool Reload();
+	void Pause();
+	void SetFiles(size_t current_file, const std::vector<std::pair<std::string, bool>> &files);
+	bool HasFiles(size_t current_file, const std::vector<std::pair<std::string, bool>> &files) const
+	{
+		return _cur_file == current_file && _all_files == files;
+	}
 #ifdef __APPLE__
 	bool CopyToClipboard() const;
 #endif

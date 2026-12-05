@@ -1,4 +1,31 @@
-# macOS image clipboard regression
+# Preview regressions
+
+Run `python3 -B plugins/preview/tests/controls.py` for function-key labels,
+SDK viewer/editor routing, plugin key-bar rendering, file-operation
+guards, selection, cancellation, hidden renames and deletion with mixed file types.
+Cancellation is checked in both normal and compact frames, including preservation
+of zoom, pan, rotation, reflection and the loaded image.
+The harness compiles production code with ASan/UBSan and uses disposable fixtures.
+
+Run `python3 -B plugins/preview/tests/viewer-fallback.py` for viewer interception,
+manual Quick View across file changes and the edit guard for extracted files.
+
+For GUI checks, use a separate far2l settings profile and disposable image files.
+Copy only the rebuilt plugin into a test copy of an unmodified far2l app.
+Open Preview through panel F3 and verify its Far-style key bar:
+normal colors, resizing, modifier labels and mouse clicks. Check F2 rename,
+F3 text/hex view, F4 text editing, F6/F7 mirrors, and return to Preview.
+With `System.DeleteToRecycleBin=1`, test F8 and Delete (Fn+Backspace on macOS),
+including cancellation, selection and advancing after deletion. Shift+F8 targets
+only the current file. Shift+Delete bypasses Trash.
+
+Run `python3 -B plugins/preview/tests/file-actions.py` for production rename and
+delete code, no-overwrite checks, cancellation, symlinks, read-only files,
+quoted paths, Trash errors and permanent deletion. On macOS the test verifies
+the path received by the native Trash API after URL conversion. On other
+systems it uses a fake helper. Both use disposable files in a temporary folder.
+
+## macOS image clipboard
 
 Run `python3 -B plugins/preview/tests/panel.py` for requested-file lookup,
 panel selection propagation and select/deselect navigation checks.
