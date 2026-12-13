@@ -2,6 +2,7 @@
 #include "ImageView.h"
 #include "Settings.h"
 #include "PreviewLog.h"
+#include "PreviewKeyBar.h"
 #include <unistd.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -71,9 +72,16 @@ protected:
 
 public:
 	bool may_select{false};
+	bool may_operate{false};
+	bool may_edit{true};
 	bool full_size{false};
 	bool _first_draw{true};
 	bool _is_configured{false};
+	bool resume_view{false};
+	int operation_key{0};
+	int pressed_function{0};
+	SMALL_RECT keybar_rect{};
+	PreviewKeyBar keybar;
 
 	ImageViewAtFull(size_t initial_file, const std::vector<std::pair<std::string, bool> > &all_files)
 		: ImageView(initial_file, all_files)
@@ -84,6 +92,10 @@ public:
 	{
 		_dlg = dlg;
 		_first_draw = true;
+		if (resume_view) {
+			Resume();
+			return true;
+		}
 		bool res = ImageView::Setup(rc, nullptr, _is_configured, false);
 		if (res) _is_configured = true;
 		return res;
@@ -134,6 +146,23 @@ static LONG_PTR WINAPI ImageDlgProc(HANDLE hDlg, int Msg, int Param1, LONG_PTR P
 		{
 			ImageViewAtFull *iv = (ImageViewAtFull *)g_far.SendDlgMessage(hDlg, DM_GETDLGDATA, 0, 0);
 			const MOUSE_EVENT_RECORD *me = (const MOUSE_EVENT_RECORD *)Param2;
+			if (me->dwMousePosition.Y == iv->keybar_rect.Bottom || iv->pressed_function) {
+				iv->DraggingFinish();
+				const int modifiers = ((me->dwControlKeyState & SHIFT_PRESSED) ? KEY_SHIFT : 0)
+					| ((me->dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) ? KEY_CTRL : 0)
+					| ((me->dwControlKeyState & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) ? KEY_ALT : 0);
+				if (iv->keybar.Update(modifiers)) iv->keybar.Draw(iv->keybar_rect.Left, iv->keybar_rect.Bottom);
+				const int key = me->dwMousePosition.Y == iv->keybar_rect.Bottom
+					? iv->keybar.KeyAt(me->dwMousePosition.X - iv->keybar_rect.Left) : 0;
+				if ((me->dwButtonState & FROM_LEFT_1ST_BUTTON_PRESSED) && !me->dwEventFlags) {
+					iv->pressed_function = key;
+				} else if (!me->dwButtonState) {
+					const int pressed = iv->pressed_function;
+					iv->pressed_function = 0;
+					if (key && key == pressed) ImageDlgProc(hDlg, DN_KEY, 0, key);
+				}
+				return FALSE;
+			}
 			if ( (me->dwButtonState & RIGHTMOST_BUTTON_PRESSED) != 0 && (me->dwEventFlags & MOUSE_MOVED)  == 0) {
 				if ((me->dwControlKeyState & (SHIFT_PRESSED | LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0) {
 					iv->Rotate(-90);
@@ -156,11 +185,14 @@ static LONG_PTR WINAPI ImageDlgProc(HANDLE hDlg, int Msg, int Param1, LONG_PTR P
 		{
 			g_far.SendDlgMessage(hDlg, DM_SETDLGDATA, 0, Param2);
 			SMALL_RECT rc;
-			g_far.AdvControl(g_far.ModuleNumber, ACTL_GETFARRECT, &rc, 0);
+			g_far.SendDlgMessage(hDlg, DM_GETDLGRECT, 0, (LONG_PTR)&rc);
 
 			ImageViewAtFull *iv = (ImageViewAtFull *)Param2;
 			if (!iv->full_size) {
 				RectReduce(rc);
+			} else if (rc.Bottom > rc.Top) {
+				// Keep the existing frame hints visible even in full-screen image mode.
+				--rc.Bottom;
 			}
 			if (iv->Setup(rc, hDlg)) {
 				g_far.SendDlgMessage(hDlg, DM_SETMOUSEEVENTNOTIFY, 1, 0);
@@ -173,6 +205,23 @@ static LONG_PTR WINAPI ImageDlgProc(HANDLE hDlg, int Msg, int Param1, LONG_PTR P
 		case DN_KEY:
 		{
 			ImageViewAtFull *iv = (ImageViewAtFull *)g_far.SendDlgMessage(hDlg, DM_GETDLGDATA, 0, 0);
+			if (Param1 == -1) {
+				if (iv->keybar.Update(Param2)) iv->keybar.Draw(iv->keybar_rect.Left, iv->keybar_rect.Bottom);
+				return TRUE;
+			}
+			int action_key = (int)Param2;
+			if (action_key & KEY_RCTRL) action_key = (action_key & ~KEY_RCTRL) | KEY_CTRL;
+			if (action_key & KEY_RALT) action_key = (action_key & ~KEY_RALT) | KEY_ALT;
+			const int file_operation = PreviewFileOperationKey(action_key);
+			if (file_operation || action_key == KEY_F3 || action_key == KEY_F4) {
+				if ((!file_operation || iv->may_operate) && (action_key != KEY_F4 || iv->may_edit)) {
+					PurgeAccumulatedInputEvents();
+					iv->operation_key = file_operation ? file_operation : action_key;
+					iv->Pause();
+					g_far.SendDlgMessage(hDlg, DM_CLOSE, EXITED_DUE_OPERATION, 0);
+				}
+				return TRUE;
+			}
 
 #ifdef __APPLE__
 			// Test the complete key before stripping modifiers (Ctrl+Ins must not select a file).
@@ -193,6 +242,7 @@ static LONG_PTR WINAPI ImageDlgProc(HANDLE hDlg, int Msg, int Param1, LONG_PTR P
 			const int delta = shift ? 1 : 10;
 			const int key = (int)(Param2 & ~(KEY_SHIFT | KEY_CTRL | KEY_ALT));
 			const bool has_alt = (((int)Param2) & KEY_ALT) != 0;
+			if (key >= KEY_F1 && key <= KEY_F12 && action_key != key) return TRUE;
 			PurgeAccumulatedInputEvents();
 			switch (key) {
 				case 'a': case 'A': case KEY_MULTIPLY: case '*':
@@ -272,8 +322,8 @@ static LONG_PTR WINAPI ImageDlgProc(HANDLE hDlg, int Msg, int Param1, LONG_PTR P
 				case KEY_ESC: case KEY_F10:
 					g_far.SendDlgMessage(hDlg, DM_CLOSE, EXITED_DUE_ESCAPE, 0);
 					break;
-				case KEY_F7: case 'h': case 'H': iv->MirrorH(); break;
-				case KEY_F8: case 'v': case 'V': iv->MirrorV(); break;
+				case KEY_F6: case 'h': case 'H': iv->MirrorH(); break;
+				case KEY_F7: case 'v': case 'V': iv->MirrorV(); break;
 				case KEY_F5: case 'f': case 'F':
 					iv->full_size = !iv->full_size;
 					g_far.SendDlgMessage(hDlg, DM_CLOSE, EXITED_DUE_RESIZE, 0);
@@ -295,6 +345,12 @@ static LONG_PTR WINAPI ImageDlgProc(HANDLE hDlg, int Msg, int Param1, LONG_PTR P
 		case DN_CLOSE:
 			WINPORT(DeleteConsoleImage)(NULL, WINPORT_IMAGE_ID);
 			break;
+		case DN_DRAWDIALOGDONE:
+		{
+			ImageViewAtFull *iv = (ImageViewAtFull *)g_far.SendDlgMessage(hDlg, DM_GETDLGDATA, 0, 0);
+			if (iv) iv->keybar.Draw(iv->keybar_rect.Left, iv->keybar_rect.Bottom);
+		}
+		break;
 		case DN_ENTERIDLE:
 		{
 
@@ -328,22 +384,45 @@ static LONG_PTR WINAPI ImageDlgProc(HANDLE hDlg, int Msg, int Param1, LONG_PTR P
 	return g_far.DefDlgProc(hDlg, Msg, Param1, Param2);
 }
 
-static EXITED_DUE ShowImageAtFullInternal(size_t initial_file, std::vector<std::pair<std::string, bool> > &all_files, std::unordered_set<std::string> *selection, bool silent_exit_on_error, size_t *final_file = nullptr)
+static EXITED_DUE ShowImageAtFullInternal(size_t initial_file, std::vector<std::pair<std::string, bool> > &all_files, std::unordered_set<std::string> *selection, bool silent_exit_on_error, size_t *final_file = nullptr, bool editable = true)
 {
 	ImageViewAtFull iv(initial_file, all_files);
+	iv.may_edit = editable;
+	const std::string panel_directory = selection ? GetPreviewPanelDirectory() : std::string();
 	if (selection) {
 		iv.may_select = true;
+		PanelInfo pi{};
+		g_far.Control(PANEL_ACTIVE, FCTL_GETPANELINFO, 0, (LONG_PTR)&pi);
+		iv.may_operate = !pi.Plugin && pi.PanelType == PTYPE_FILEPANEL && (pi.Flags & PFLAGS_REALNAMES);
 	}
 
+	SMALL_RECT previous_screen{}, rc{};
+	bool find_replacement = false;
 	for (;;) {
 		SMALL_RECT screen_rc;
 		g_far.AdvControl(g_far.ModuleNumber, ACTL_GETFARRECT, &screen_rc, 0);
+		if (screen_rc.Bottom - screen_rc.Top < 3 || screen_rc.Right <= screen_rc.Left) return EXITED_DUE_ERROR;
+		iv.keybar_rect = screen_rc;
+		iv.keybar_rect.Top = screen_rc.Bottom;
+		iv.keybar.Init(screen_rc.Right - screen_rc.Left + 1, iv.may_operate, iv.may_edit);
+		--screen_rc.Bottom;
 
-		SMALL_RECT rc = screen_rc;  // Default to full screen
-
-		// For compact frame mode, preload image and calculate preferred size
-		if (g_settings.CompactFrame()) {
-			if (iv.Preload()) {
+		// Reuse the frame and decoded image after a modal operation on the same screen.
+		iv.resume_view = iv.resume_view && screen_rc.Left == previous_screen.Left
+			&& screen_rc.Top == previous_screen.Top && screen_rc.Right == previous_screen.Right
+			&& screen_rc.Bottom == previous_screen.Bottom;
+		previous_screen = screen_rc;
+		if (!iv.resume_view) {
+			rc = screen_rc;
+			const bool compact = g_settings.CompactFrame() && !iv.full_size;
+			const bool preloaded = (compact || find_replacement) && iv.Preload(find_replacement);
+			if (find_replacement && !preloaded) {
+				if (selection) *selection = iv.GetSelection();
+				if (final_file) *final_file = iv.GetCurrentFileIndex();
+				return EXITED_DUE_ESCAPE;
+			}
+			find_replacement = false;
+			if (compact && preloaded) {
 				rc = iv.GetPreferredRect(screen_rc);
 			}
 		}
@@ -372,7 +451,9 @@ static EXITED_DUE ShowImageAtFullInternal(size_t initial_file, std::vector<std::
 			{ DI_TEXT, rc.Right - rc.Left - 1, 0, rc.Right - rc.Left - 1, 0, 0, {}, DIF_SHOWAMPERSAND, 0, L"", 0},
 		};
 
-		HANDLE dlg = g_far.DialogInit(g_far.ModuleNumber, rc.Left, rc.Top, rc.Right - rc.Left, rc.Bottom - rc.Top,
+		HANDLE saved_keybar = g_far.SaveScreen(iv.keybar_rect.Left, iv.keybar_rect.Top,
+			iv.keybar_rect.Right, iv.keybar_rect.Bottom);
+		HANDLE dlg = g_far.DialogInit(g_far.ModuleNumber, rc.Left, rc.Top, rc.Right, rc.Bottom,
 							 L"ImageViewer", DlgItems, sizeof(DlgItems)/sizeof(DlgItems[0]),
 							 0, FDLG_NODRAWSHADOW|FDLG_NODRAWPANEL, ImageDlgProc, (LONG_PTR)&iv);
 
@@ -380,6 +461,44 @@ static EXITED_DUE ShowImageAtFullInternal(size_t initial_file, std::vector<std::
 		if (dlg != INVALID_HANDLE_VALUE) {
 			exit_code = (EXITED_DUE)g_far.DialogRun(dlg);
 			g_far.DialogFree(dlg);
+		}
+		g_far.RestoreScreen(saved_keybar);
+		iv.resume_view = false;
+
+		if (exit_code == EXITED_DUE_OPERATION) {
+			iv.resume_view = true;
+			const auto selected = iv.GetSelection();
+			for (auto &file : all_files) file.second = selected.count(file.first) != 0;
+			if (iv.operation_key == KEY_F3 || iv.operation_key == KEY_F4) {
+				const bool modified = OpenStandardViewer(iv.CurFile(), iv.operation_key == KEY_F4);
+				if (selection && GetPreviewPanelDirectory() != panel_directory) {
+					*selection = selected;
+					return EXITED_DUE_ESCAPE;
+				}
+				if (modified) {
+					iv.SetFiles(iv.GetCurrentFileIndex(), all_files);
+					iv._is_configured = false;
+					iv.resume_view = false;
+				}
+			} else {
+				size_t current_file = iv.GetCurrentFileIndex();
+				if (!RunPreviewFileOperation(iv.operation_key, all_files, current_file, selected, panel_directory)) {
+					const wchar_t *items[] = {g_settings.Msg(M_TITLE),
+						g_settings.Msg(M_OPERATION_UNAVAILABLE), g_settings.Msg(M_OK)};
+					g_far.Message(g_far.ModuleNumber, FMSG_WARNING, nullptr, items, ARRAYSIZE(items), 1);
+				} else if (all_files.empty()) {
+					if (selection) selection->clear();
+					if (final_file) *final_file = 0;
+					return EXITED_DUE_ESCAPE;
+				} else if (!iv.HasFiles(current_file, all_files)) {
+					find_replacement = iv.operation_key != KEY_SHIFTF6
+						&& all_files[current_file].first != iv.CurFile();
+					iv.SetFiles(current_file, all_files);
+					iv._is_configured = false;
+					iv.resume_view = false;
+				}
+			}
+			continue;
 		}
 
 		if (exit_code != EXITED_DUE_RESIZE) {
@@ -412,8 +531,8 @@ EXITED_DUE ShowImageAtFull(size_t initial_file, std::vector<std::pair<std::strin
 	return ShowImageAtFullInternal(initial_file, all_files, &selection, silent_exit_on_error, final_file);
 }
 
-EXITED_DUE ShowImageAtFull(const std::string &file, bool silent_exit_on_error)
+EXITED_DUE ShowImageAtFull(const std::string &file, bool silent_exit_on_error, bool editable)
 {
 	std::vector<std::pair<std::string, bool> > all_files{{file, false}};
-	return ShowImageAtFullInternal(0, all_files, nullptr, silent_exit_on_error);
+	return ShowImageAtFullInternal(0, all_files, nullptr, silent_exit_on_error, nullptr, editable);
 }
