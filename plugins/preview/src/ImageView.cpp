@@ -863,12 +863,20 @@ SMALL_RECT ImageView::GetPreferredRect(const SMALL_RECT &screen_rect) const
 	return result;
 }
 
-bool ImageView::Preload()
+bool ImageView::Preload(bool skip_unviewable)
 {
-	return RefreshWGI() && PrepareImage();
+	if (!RefreshWGI()) return false;
+	const size_t first = _cur_file;
+	do {
+		if (PrepareImage()) {
+			if (skip_unviewable) _initial_file = _cur_file;
+			return true;
+		}
+	} while (skip_unviewable && IterateFile(true) && _cur_file != first);
+	return false;
 }
 
-bool ImageView::Reload()
+void ImageView::Pause()
 {
 	CancelPrefetch();
 	CancelAndJoinFullRes();
@@ -877,6 +885,21 @@ bool ImageView::Reload()
 		_prefetch_next.valid = false;
 		_prefetch_prev.valid = false;
 	}
+}
+
+void ImageView::SetFiles(size_t current_file, const std::vector<std::pair<std::string, bool>> &files)
+{
+	Pause();
+	_all_files = files;
+	_initial_file = _cur_file = current_file;
+	_render_file.clear();
+	_orig_image.Resize();
+	JustReset();
+}
+
+bool ImageView::Reload()
+{
+	Pause();
 	JustReset();
 	_orig_image.Resize();
 	_scaled_image.Resize();

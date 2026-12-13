@@ -159,6 +159,11 @@ Restart far2l after copying. The plugin will be detected automatically.
 
 ## Key Bindings
 
+The viewer draws a separate function-key row inside the plugin, following Far's
+layout and using its configured colors through the public SDK. It supports
+mouse clicks and modifier labels.
+The existing frame hints remain, with Help moved to the function-key row.
+
 | Key | Action |
 |---|---|
 | **Navigation** | |
@@ -187,8 +192,8 @@ Restart far2l after copying. The plugin will be detected automatically.
 | `Shift+Home` | Fine rotate 1° counter-clockwise |
 | `Shift+End` | Fine rotate 1° clockwise |
 | `Tab` / `Shift+Tab` | Rotate 90° clockwise / counter-clockwise |
-| `F7` / `H` | Mirror horizontally (flip X) |
-| `F8` / `V` | Mirror vertically (flip Y) |
+| `F6` / `H` | Mirror horizontally (flip X) |
+| `F7` / `V` | Mirror vertically (flip Y) |
 | `Right Mouse Click` | Rotate 90° clockwise |
 | **Selection & Culling** | |
 | `Ins` | Toggle selection for current file |
@@ -199,7 +204,28 @@ Restart far2l after copying. The plugin will be detected automatically.
 | `F5` / `F` | Toggle fullscreen mode |
 | `F9` | Open Configuration / Settings dialog |
 | `F1` | Show context-sensitive help (`previewEng.hlf` / `previewRus.hlf`) |
+| `F2` / `Shift+F6` | Rename the current file in its directory, ignoring selection; existing names are not overwritten |
+| `F3` | Built-in Far text/hex viewer, bypassing Preview interception |
+| `F4` | Built-in Far text editor; saving binary image data can corrupt the file |
+| `F8` / `Del` (`Fn+Backspace` on macOS) | Delete marked files, or the current file if none are marked; honors **Delete to Trash** |
+| `Shift+F8` | Delete only the current file; honors **Delete to Trash** |
+| `Shift+Del` | Permanent deletion, bypassing Trash |
 | `Esc` / `F10` | Exit viewer and apply selection to far2l panel |
+
+Rename and deletion require opening Preview from a normal local file panel.
+They are disabled for standalone paths and virtual/plugin panels. Editing is
+disabled for extracted temporary plugin files, whose changes cannot be uploaded
+back through this viewer. F3 remains available to inspect their contents.
+Successful rename/deletion updates the browsing list; deleting the last file
+returns to the panel. Cancellation returns to Preview.
+
+All changes are contained in Preview and use the existing public far2l SDK.
+The core requires no changes. File-operation dialogs are provided by the plugin.
+Deletion reads Far's current **Delete to Trash** setting. When enabled, Preview
+uses the macOS Trash API on macOS and the installed `$FARHOME/trash.sh` helper
+on other systems. A trash failure stops the operation
+without falling back to permanent deletion. Only regular files and symlinks are
+deleted; directories are left intact. Alt+Delete wipe remains a panel operation.
 
 ---
 

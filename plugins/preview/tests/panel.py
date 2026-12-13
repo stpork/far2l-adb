@@ -30,6 +30,7 @@ struct Far{void Control(int,int cmd,size_t index,LONG_PTR p){
 struct Settings{bool MatchFile(const char*){return true;}}g_settings;
 std::pair<std::string,bool> GetPanelItem(int,int i){return {i==0?"a.png":"b.png",false};}
 std::string GetCurrentPanelItem(){return "a.png";}
+std::string GetPreviewPanelDirectory(){return "/panel";}
 EXITED_DUE result=EXITED_DUE_ESCAPE;
 EXITED_DUE ShowImageAtFull(size_t,std::vector<std::pair<std::string,bool>>&,std::unordered_set<std::string>& selection,bool,size_t*){
  selection.insert("b.png");return result;

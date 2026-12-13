@@ -2,7 +2,11 @@
 #include "ImageView.h"
 #include "Settings.h"
 #include "PreviewLog.h"
+#include "FileActions.h"
+#include <utils.h>
 #include <algorithm>
+#include <sys/stat.h>
+#include <filesystem>
 
 PluginStartupInfo g_far;
 FarStandardFunctions g_fsf;
@@ -83,6 +87,138 @@ static std::string GetCurrentPanelItem()
 	return fn_sel.first;
 }
 
+std::string GetPreviewPanelDirectory()
+{
+	const int size = g_far.Control(PANEL_ACTIVE, FCTL_GETPANELDIR, 0, 0);
+	if (size <= 1) return {};
+	std::vector<wchar_t> path(size);
+	g_far.Control(PANEL_ACTIVE, FCTL_GETPANELDIR, size, (LONG_PTR)path.data());
+	return Wide2MB(path.data());
+}
+
+static bool IsCurrentPanelFile(const std::string &file)
+{
+	const std::string directory = GetPreviewPanelDirectory();
+	const std::string current = GetCurrentPanelItem();
+	return !directory.empty() && !current.empty()
+		&& std::filesystem::path(file).lexically_normal()
+			== (std::filesystem::path(directory) / current).lexically_normal();
+}
+
+static bool CanEditViewerFile(const std::string &file, const PanelInfo &panel)
+{
+	if (panel.Plugin) return false;
+	// Find Files extracts archive entries here even when both panels are local.
+	std::error_code error;
+	const auto temp = std::filesystem::canonical(InMyTemp(), error);
+	if (error) return false;
+	const std::filesystem::path path(file);
+	const auto entry_dir = std::filesystem::canonical(path.parent_path(), error);
+	if (error) return false;
+	const auto target = std::filesystem::canonical(path, error);
+	if (error) return false;
+	const auto outside_temp = [&temp](const std::filesystem::path &candidate) {
+		const auto relative = candidate.lexically_relative(temp);
+		return !relative.empty() && *relative.begin() == "..";
+	};
+	return outside_temp(entry_dir) && outside_temp(target);
+}
+
+// Opening a viewer from a hook can call back into Preview before it returns.
+static unsigned int g_standard_view_depth = 0;
+
+struct ViewerInterceptionPause {
+	ViewerInterceptionPause() { ++g_standard_view_depth; }
+	~ViewerInterceptionPause() { --g_standard_view_depth; }
+};
+
+bool OpenStandardViewer(const std::string &file, bool edit)
+{
+	ViewerInterceptionPause pause;
+	const auto filename = StrMB2Wide(file);
+	if (edit) {
+		return g_far.Editor(filename.c_str(), nullptr, 0, 0, -1, -1, 0, -1, -1, CP_AUTODETECT) == EEC_MODIFIED;
+	} else {
+		g_far.Viewer(filename.c_str(), nullptr, 0, 0, -1, -1, 0, CP_AUTODETECT);
+	}
+	return false;
+}
+
+static bool PreviewFileEntryExists(const std::string &path)
+{
+	struct stat info{};
+	return lstat(path.c_str(), &info) == 0;
+}
+
+bool RunPreviewFileOperation(int key, std::vector<std::pair<std::string, bool>> &files,
+		size_t &current_file, const std::unordered_set<std::string> &selection,
+		const std::string &expected_directory)
+{
+	PanelInfo pi{};
+	g_far.Control(PANEL_ACTIVE, FCTL_GETPANELINFO, 0, (LONG_PTR)&pi);
+	if (pi.Plugin || pi.PanelType != PTYPE_FILEPANEL || !(pi.Flags & PFLAGS_REALNAMES)
+			|| current_file >= files.size()) {
+		return false;
+	}
+
+	const std::string panel_directory = GetPreviewPanelDirectory();
+	if (panel_directory.empty() || panel_directory != expected_directory) return false;
+	const std::string directory = panel_directory + '/';
+	const std::string current_name = files[current_file].first;
+	std::vector<std::pair<std::string, bool>> panel_items;
+	int panel_index = -1;
+	for (int i = 0; i < pi.ItemsNumber; ++i) {
+		panel_items.emplace_back(GetPanelItem(FCTL_GETPANELITEM, i));
+		if (panel_items.back().first == current_name) panel_index = i;
+	}
+	if (panel_index < 0 && !PreviewFileEntryExists(directory + current_name)) return false;
+
+	g_far.Control(PANEL_ACTIVE, FCTL_BEGINSELECTION, 0, 0);
+	for (size_t i = 0; i < panel_items.size(); ++i) {
+		g_far.Control(PANEL_ACTIVE, FCTL_SETSELECTION, i,
+			selection.count(panel_items[i].first) ? TRUE : FALSE);
+	}
+	g_far.Control(PANEL_ACTIVE, FCTL_ENDSELECTION, 0, 0);
+	if (panel_index >= 0) {
+		PanelRedrawInfo position{panel_index, pi.TopPanelItem};
+		g_far.Control(PANEL_ACTIVE, FCTL_REDRAWPANEL, 0, (LONG_PTR)&position);
+	}
+
+	std::string renamed;
+	if (key == KEY_SHIFTF6) {
+		PreviewRenameFile(panel_directory, current_name, renamed);
+	} else {
+		std::vector<std::string> targets;
+		if (key != KEY_SHIFTF8 && !selection.empty()) {
+			for (const auto &file : files) {
+				if (selection.count(file.first)) {
+					targets.emplace_back(directory + file.first);
+				}
+			}
+		} else {
+			targets.emplace_back(directory + current_name);
+		}
+		PreviewDeleteFiles(targets, key == KEY_SHIFTDEL);
+	}
+	g_far.Control(PANEL_ACTIVE, FCTL_UPDATEPANEL, TRUE, 0);
+
+	std::vector<std::pair<std::string, bool>> updated;
+	size_t next_file = 0;
+	for (size_t i = 0; i < files.size(); ++i) {
+		const std::string &old_name = files[i].first;
+		if (i != current_file && old_name == renamed) continue;
+		if (i == current_file) next_file = updated.size();
+		const std::string &name = (i == current_file && !renamed.empty()) ? renamed : old_name;
+		// A panel refresh can hide an entry that still exists on disk.
+		if (PreviewFileEntryExists(directory + name)) {
+			updated.emplace_back(name, selection.count(old_name) != 0);
+		}
+	}
+	files = std::move(updated);
+	current_file = files.empty() ? 0 : std::min(next_file, files.size() - 1);
+	return true;
+}
+
 static ssize_t GetPanelItemsForView(const std::string &name, std::vector<std::pair<std::string, bool>> &all_files)
 {
 	PanelInfo pi{};
@@ -149,8 +285,10 @@ static EXITED_DUE OpenPluginAtCurrentPanel(const std::string &name)
 	}
 
 	size_t final_file_index = initial_file;
+	const std::string panel_directory = GetPreviewPanelDirectory();
 	std::unordered_set<std::string> selection;
 	auto ed = ShowImageAtFull(initial_file, all_items, selection, false, &final_file_index);
+	if (GetPreviewPanelDirectory() != panel_directory) return ed;
 
 	std::string final_filename;
 	if (final_file_index < all_items.size()) {
@@ -200,6 +338,17 @@ static EXITED_DUE OpenPluginAtSomePath(const std::string &name, bool silent)
 	return ShowImageAtFull(name, silent);
 }
 
+static bool g_manual_quick_view = false;
+
+static bool GetQuickViewPanel(PanelInfo &panel)
+{
+	for (HANDLE side : {PANEL_PASSIVE, PANEL_ACTIVE}) {
+		if (g_far.Control(side, FCTL_GETPANELINFO, 0, (LONG_PTR)&panel)
+				&& panel.Visible && panel.PanelType == PTYPE_QVIEWPANEL) return true;
+	}
+	return false;
+}
+
 static void OpenAtCurrentPanelItem()
 {
 	const auto &fn_sel = GetCurrentPanelItem();
@@ -207,6 +356,7 @@ static void OpenAtCurrentPanelItem()
 		struct PanelInfo pi{};
 		g_far.Control(PANEL_PASSIVE, FCTL_GETPANELINFO, 0, (LONG_PTR)&pi);
 		if (pi.Visible && pi.PanelType == PTYPE_QVIEWPANEL) {
+			g_manual_quick_view = true;
 			ShowImageAtQV(fn_sel,
 				SMALL_RECT {
 					SHORT(pi.PanelRect.left), SHORT(pi.PanelRect.top),
@@ -234,8 +384,10 @@ SHAREDSYMBOL HANDLE WINAPI OpenPluginW(int OpenFrom, INT_PTR Item)
 		ViewerInfo vi{sizeof(ViewerInfo), 0};
 		if (g_far.ViewerControl(VCTL_GETINFO, &vi)) {
 			if (vi.FileName && g_settings.MatchFile(Wide2MB(vi.FileName).c_str())) {
-				if (OpenPluginAtSomePath(Wide2MB(vi.FileName), false) != EXITED_DUE_ERROR) {
-				}
+				PanelInfo pi{};
+				g_far.Control(PANEL_ACTIVE, FCTL_GETPANELINFO, 0, (LONG_PTR)&pi);
+				const auto file = Wide2MB(vi.FileName);
+				ShowImageAtFull(file, false, CanEditViewerFile(file, pi));
 			}
 		}
 
@@ -270,9 +422,28 @@ SHAREDSYMBOL int WINAPI ProcessEventW(HANDLE hPlugin, int Event, void *Param) { 
 // VE_READ runs before Far inserts the viewer frame. Close only that frame once it is active.
 static std::unordered_set<int> previewed_viewers;
 
+static void UpdateQuickViewImage(const std::string &file)
+{
+	WindowInfo window{};
+	window.Pos = -1;
+	if (!g_far.AdvControl(g_far.ModuleNumber, ACTL_GETSHORTWINDOWINFO, &window, nullptr)
+			|| window.Type != WTYPE_PANELS) return;
+
+	if (!g_settings.MatchFile(std::filesystem::path(file).filename().c_str())) {
+		DismissImageAtQV();
+		return;
+	}
+
+	PanelInfo panel{};
+	if (GetQuickViewPanel(panel)) {
+		const auto &rect = panel.PanelRect;
+		ShowImageAtQV(file, {SHORT(rect.left), SHORT(rect.top), SHORT(rect.right), SHORT(rect.bottom)});
+	}
+}
+
 SHAREDSYMBOL int WINAPI ProcessViewerEventW(int Event,void *Param)
 {
-	if (!g_settings.Enabled()) {
+	if (!g_settings.Enabled() || g_standard_view_depth) {
 		return FALSE;
 	}
 	DBG("ProcessViewerEventW Event=%d", Event);
@@ -283,62 +454,59 @@ SHAREDSYMBOL int WINAPI ProcessViewerEventW(int Event,void *Param)
 			previewed_viewers.insert(id);
 		}
 	}
-	if (Event == VE_READ || Event == VE_CLOSE) {
-		// Get viewer info to check file name
-		ViewerInfo vi{sizeof(ViewerInfo), 0};
-		std::string viewer_file;
-		if (g_far.ViewerControl(VCTL_GETINFO, &vi) && vi.FileName) {
-			viewer_file = Wide2MB(vi.FileName);
-			DBG("viewer_file='%s'", viewer_file.c_str());
-		}
+	if (Event == VE_GOTFOCUS) {
+		DismissImageAtQV();
+		return FALSE;
+	}
+	if (Event != VE_READ && Event != VE_CLOSE
+			&& !(Event == VE_REDRAW && (g_settings.OpenInQV() || g_manual_quick_view) && !IsShowingImageAtQV())) {
+		return FALSE;
+	}
 
-		struct PanelInfo pi{};
-		g_far.Control(PANEL_PASSIVE, FCTL_GETPANELINFO, 0, (LONG_PTR)&pi);
-		DBG("pi.Visible=%d pi.PanelType=%d OpenInQV=%d IsShowing=%d",
-			pi.Visible, pi.PanelType, g_settings.OpenInQV(), IsShowingImageAtQV());
+	ViewerInfo vi{sizeof(ViewerInfo), 0};
+	if (!g_far.ViewerControl(VCTL_GETINFO, &vi)) return FALSE;
 
-		// Handle QuickView panel
-		if (pi.Visible && pi.PanelType == PTYPE_QVIEWPANEL && (IsShowingImageAtQV() || g_settings.OpenInQV())) {
-			// Also get panel item for extension matching
-			const auto &fn_sel = GetCurrentPanelItem();
-			bool matches = g_settings.MatchFile(fn_sel.c_str());
-			DBG("fn_sel='%s' match=%d", fn_sel.c_str(), matches ? 1 : 0);
-
-			if (matches) {
-				// File matches - show image
-				std::string file_to_show = viewer_file.empty() ? fn_sel : viewer_file;
-				if (!file_to_show.empty()) {
-					DBG("calling ShowImageAtQV with '%s'", file_to_show.c_str());
-					ShowImageAtQV(file_to_show,
-						SMALL_RECT{
-							SHORT(pi.PanelRect.left), SHORT(pi.PanelRect.top),
-							SHORT(pi.PanelRect.right), SHORT(pi.PanelRect.bottom)
-						}
-					);
-				}
-			} else if (IsShowingImageAtQV()) {
-				DBG("file doesn't match, calling DismissImageAtQV");
-				DismissImageAtQV();
-			}
-		}
-		// Handle full viewer (F3) - intercept for image files
-		else if (Event == VE_READ && g_settings.OpenInFV() && !viewer_file.empty()) {
-			// Check if the file being viewed is an image
-			const wchar_t *slash = wcsrchr(vi.FileName, L'/');
-			std::string filename_mb = Wide2MB(slash ? slash + 1 : vi.FileName);
-			if (g_settings.MatchFile(filename_mb.c_str())) {
-				auto result = ShowImageAtFull(viewer_file, false);
-				if (result != EXITED_DUE_ERROR) {
-					previewed_viewers.insert(vi.ViewerID);
-					return TRUE;
-				}
-			}
-		}
-		// Dismiss QV image if panel changed
-		else if (IsShowingImageAtQV()) {
-			DBG("calling DismissImageAtQV");
+	if (vi.Options & VOPT_QUICKVIEW) {
+		if (Event == VE_CLOSE) {
 			DismissImageAtQV();
+			PanelInfo panel{};
+			if (g_manual_quick_view && !GetQuickViewPanel(panel)) g_manual_quick_view = false;
+		} else if ((g_settings.OpenInQV() || g_manual_quick_view) && vi.FileName) {
+			UpdateQuickViewImage(Wide2MB(vi.FileName));
 		}
+		return FALSE;
+	}
+	if (Event != VE_READ) return FALSE;
+
+	const std::string file = vi.FileName ? Wide2MB(vi.FileName) : std::string{};
+	ViewerInterceptionPause pause;
+	DismissImageAtQV();
+	if (!g_settings.OpenInFV() || file.empty()) return FALSE;
+
+	const auto name = std::filesystem::path(file).filename().string();
+	if (!g_settings.MatchFile(name.c_str())) return FALSE;
+
+	PanelInfo panel{};
+	g_far.Control(PANEL_ACTIVE, FCTL_GETPANELINFO, 0, (LONG_PTR)&panel);
+	const bool quick_view_focused = panel.PanelType == PTYPE_QVIEWPANEL;
+	if (quick_view_focused) {
+		g_far.Control(PANEL_PASSIVE, FCTL_GETPANELINFO, 0, (LONG_PTR)&panel);
+	}
+	const auto result = !quick_view_focused && !panel.Plugin && (panel.Flags & PFLAGS_REALNAMES)
+			&& IsCurrentPanelFile(file)
+		? OpenPluginAtCurrentPanel(name)
+		: ShowImageAtFull(file, false, CanEditViewerFile(file, panel));
+	if (result != EXITED_DUE_ERROR) {
+		previewed_viewers.insert(vi.ViewerID);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+SHAREDSYMBOL int WINAPI ProcessEditorEventW(int Event, void *)
+{
+	if (Event == EE_READ || Event == EE_GOTFOCUS) {
+		DismissImageAtQV();
 	}
 	return FALSE;
 }
@@ -351,7 +519,7 @@ SHAREDSYMBOL int WINAPI ConfigureW(int ItemNumber)
 
 SHAREDSYMBOL HANDLE WINAPI _export OpenFilePluginW(const wchar_t *Name, const unsigned char *Data, int DataSize, int OpMode)
 {
-	if (!g_settings.Enabled()) {
+	if (!g_settings.Enabled() || g_standard_view_depth || (OpMode & OPM_QUICKVIEW)) {
 		return INVALID_HANDLE_VALUE;
 	}
 	DBG("OpenFilePluginW Name=%ls OpMode=0x%x DataSize=%d",
@@ -376,10 +544,12 @@ SHAREDSYMBOL HANDLE WINAPI _export OpenFilePluginW(const wchar_t *Name, const un
 			// For real filesystem paths, use panel navigation
 			// For plugin/temp paths, show single file
 			auto show_image = [&]() -> EXITED_DUE {
+			ViewerInterceptionPause pause;
+			DismissImageAtQV();
 				if (has_real_paths) {
 					return OpenPluginAtCurrentPanel(filename_mb);
 				} else {
-					return ShowImageAtFull(path_mb, false);
+					return ShowImageAtFull(path_mb, false, false);
 				}
 			};
 
