@@ -191,6 +191,10 @@ private:
 	DList<PrevDataItem *> PrevDataList;
 	DList<PluginsListItem *> PluginsList;
 	std::unique_ptr<IFSNotify> ListChange;
+#if defined(__linux__) || defined(__APPLE__)
+	FARString ListChangePath;
+	bool ListChangeRemoteEnabled = false;
+#endif
 	long UpperFolderTopFile, LastCurFile;
 	long ReturnCurrentFile;
 	long SelFileCount;
