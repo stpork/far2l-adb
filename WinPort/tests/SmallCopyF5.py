@@ -122,9 +122,10 @@ def run(executable, scenario, batch_selected):
                    "-set:Confirmations.Esc=0"]
         release = root / "release-publication"
         late_conflict = scenario in ("overwrite", "replace-queued-source")
+        revalidate_stage = scenario == "replace-staged-source"
         env = {"FAR2L_TEST_SMALL_COPY_PAUSE_FILE": str(release),
                "FAR2L_TEST_SMALL_COPY_PAUSE_BATCH": "2" if scenario == "cancel" else "1"} \
-            if late_conflict or scenario == "cancel" else None
+            if late_conflict or revalidate_stage or scenario == "cancel" else None
         terminal = Terminal(executable, root / "profile", left, right, None, options, env)
         try:
             terminal.select_first()
@@ -144,6 +145,17 @@ def run(executable, scenario, batch_selected):
                 with conflict.open("xb") as stream:
                     stream.write(ORIGINAL)
                 conflict.chmod(stat.S_IMODE((source / conflict.name).stat().st_mode))
+                release.touch()
+            if revalidate_stage:
+                item = source / "f0010.dat"
+                info = item.stat()
+                replacement = root / "replacement"
+                replacement.write_bytes(os.urandom(info.st_size))
+                replacement.chmod(stat.S_IMODE(info.st_mode))
+                os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
+                replacement.replace(item)
+                original = manifest(source)
+                expected = original.copy()
                 release.touch()
             if scenario in ("skip", "overwrite", "replace-source", "replace-queued-source"):
                 terminal.wait_for(b"File already exists", b"Overwrite", b"Skip")
@@ -205,9 +217,10 @@ def main():
     parser.add_argument("far2l", type=pathlib.Path)
     scenarios = ("integrity", "nested", "selected", "skip", "overwrite", "replace-source", "replace-queued-source", "cancel", "concurrent")
     staged_failures = ("staged-write", "staged-close")
+    linux_cases = (*staged_failures, "replace-staged-source")
     parser.add_argument("--background-copy", action="store_true",
                         help="also check selected files in the pool and concurrent operations")
-    parser.add_argument("--scenario", choices=scenarios + staged_failures)
+    parser.add_argument("--scenario", choices=scenarios + linux_cases)
     args = parser.parse_args()
     executable = str(args.far2l.resolve(strict=True))
     os.environ["FAR2L_TEST_SMALL_COPY_DELAY_MS"] = "35"
@@ -215,7 +228,7 @@ def main():
     if not args.background_copy:
         scenarios = tuple(s for s in scenarios if s != "concurrent")
     if sys.platform.startswith("linux"):
-        scenarios += staged_failures
+        scenarios += linux_cases
     for scenario in (args.scenario,) if args.scenario else scenarios:
         if scenario == "concurrent":
             run_concurrent(executable)

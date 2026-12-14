@@ -53,6 +53,13 @@ bool MatchesSource(const SmallFileCopy::File &file, const struct stat &current)
 			&& static_cast<uint64_t>(current.st_size) == file.Size && current.st_mode == file.Mode;
 }
 
+#if defined(__linux__) && defined(O_TMPFILE) && defined(O_PATH) && defined(AT_EMPTY_PATH)
+void DescriptorPath(char (&path)[64], int fd)
+{
+	snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+}
+#endif
+
 bool Transfer(int fd, char *bytes, size_t size, bool writing)
 {
 	while (size) {
@@ -144,12 +151,19 @@ struct SmallFileCopy::State
 			stage.Source = source.Release();
 			return;
 		}
-		if (!Transfer(source.Get(), buffer, file.Size, false) || fstat(source.Get(), &after) != 0
-				|| after.st_size != before.st_size || !SameTime(after.st_mtim, before.st_mtim)
+		if (!Transfer(source.Get(), buffer, file.Size, false))
+			return;
+		// Some virtual files report size zero but still return data.
+		char extra;
+		ssize_t trailing;
+		do {
+			trailing = read(source.Get(), &extra, 1);
+		} while (trailing < 0 && errno == EINTR);
+		if (trailing != 0 || fstat(source.Get(), &after) != 0 || after.st_size != before.st_size || !SameTime(after.st_mtim, before.st_mtim)
 				|| !SameTime(after.st_ctim, before.st_ctim) || Cancel.load(std::memory_order_relaxed))
 			return;
 
-#if defined(__linux__) && defined(O_TMPFILE) && defined(AT_EMPTY_PATH)
+#if defined(__linux__) && defined(O_TMPFILE) && defined(O_PATH) && defined(AT_EMPTY_PATH)
 		if (!CanStage.load(std::memory_order_relaxed))
 			return;
 		const mode_t createMode = file.CopyMode ? (file.Mode | S_IWUSR) & 0777 : 0644;
@@ -179,7 +193,23 @@ struct SmallFileCopy::State
 		const timespec times[2] = {{}, file.ModificationTime};
 		if (futimens(target.Get(), times) != 0)
 			return;
-		stage.Unnamed = target.Release();
+		// Keep the unnamed inode reachable while closing its writer. Any write
+		// or close error must reach serial recovery before the name is visible.
+		char path[64];
+		DescriptorPath(path, target.Get());
+		Descriptor pinned(open(path, O_PATH | O_CLOEXEC));
+		if (pinned.Get() == -1) {
+			if (errno == ENOENT || errno == EACCES)
+				CanStage.store(false, std::memory_order_relaxed);
+			return;
+		}
+		if (close(target.Release()) != 0)
+			return;
+#ifdef TESTING
+		if (InjectedFailure("close", file.Name))
+			return;
+#endif
+		stage.Unnamed = pinned.Release();
 #endif
 	}
 
@@ -243,7 +273,7 @@ SmallFileCopy::SmallFileCopy(int workers) : Limit(workers == -1 ? 4 : std::clamp
 {
 #if defined(__APPLE__)
 	OpenSources = true;
-#elif !defined(__linux__) || !defined(O_TMPFILE) || !defined(AT_EMPTY_PATH)
+#elif !defined(__linux__) || !defined(O_TMPFILE) || !defined(O_PATH) || !defined(AT_EMPTY_PATH)
 	Limit = 0;
 #endif
 }
@@ -294,8 +324,10 @@ bool SmallFileCopy::Stage(const std::string &directory, const std::vector<File> 
 	state.Stages.resize(files.size());
 	if (!OpenSources) {
 		state.Folder = open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-		if (state.Folder == -1 || fstat(state.Folder, &state.FolderInfo) != 0)
+		if (state.Folder == -1 || fstat(state.Folder, &state.FolderInfo) != 0) {
+			state.Clear();
 			return false;
+		}
 		state.Path = directory;
 	}
 
@@ -343,12 +375,16 @@ bool SmallFileCopy::Stage(const std::string &directory, const std::vector<File> 
 		}
 	}
 #endif
-	return !cancelled() && (OpenSources || state.SameFolder());
+	if (cancelled() || (!OpenSources && !state.SameFolder())) {
+		state.Clear();
+		return false;
+	}
+	return true;
 }
 
 bool SmallFileCopy::Publish(size_t index)
 {
-#if defined(__linux__) && defined(O_TMPFILE) && defined(AT_EMPTY_PATH)
+#if defined(__linux__) && defined(O_TMPFILE) && defined(O_PATH) && defined(AT_EMPTY_PATH)
 	State &state = *Data;
 	auto &stage = state.Stages[index];
 	if (stage.Unnamed == -1 || !state.SameFolder())
@@ -364,24 +400,17 @@ bool SmallFileCopy::Publish(size_t index)
 	int result = linkat(stage.Unnamed, "", state.Folder, target, AT_EMPTY_PATH);
 	if (result != 0 && (errno == ENOENT || errno == EPERM || errno == EACCES)) {
 		char path[64];
-		snprintf(path, sizeof(path), "/proc/self/fd/%d", stage.Unnamed);
+		DescriptorPath(path, stage.Unnamed);
 		result = linkat(AT_FDCWD, path, state.Folder, target, AT_SYMLINK_FOLLOW);
 	}
 	const int error = errno;
-	bool closed = close(stage.Unnamed) == 0;
+	const bool published = result == 0 || state.Owns(stage, target);
+	close(stage.Unnamed);
 	stage.Unnamed = -1;
-#ifdef TESTING
-	if (state.InjectedFailure("close", file.Name))
-		closed = false;
-#endif
-	if (result == 0 || state.Owns(stage, target)) {
-		if (closed)
-			return true;
-		if (state.Owns(stage, target))
-			unlinkat(state.Folder, target, 0);
-	} else if (error == ENOENT || error == EPERM || error == EOPNOTSUPP) {
+	if (published)
+		return true;
+	if (error == ENOENT || error == EPERM || error == EOPNOTSUPP)
 		state.CanStage.store(false, std::memory_order_relaxed);
-	}
 #else
 	(void)index;
 #endif
