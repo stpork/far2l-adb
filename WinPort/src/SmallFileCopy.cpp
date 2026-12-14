@@ -371,6 +371,8 @@ bool SmallFileCopy::Stage(const std::string &directory, const std::vector<File> 
 	const char *pauseFile = std::getenv("FAR2L_TEST_SMALL_COPY_PAUSE_FILE");
 	const char *pauseBatch = std::getenv("FAR2L_TEST_SMALL_COPY_PAUSE_BATCH");
 	if (pauseFile && pauseBatch && state.Generation == std::strtoul(pauseBatch, nullptr, 10)) {
+		if (state.Stages.front().Unnamed != -1)
+			fprintf(stderr, "SmallFileCopy: first staged file=%s\n", files.front().Name.c_str());
 		fprintf(stderr, "SmallFileCopy: publication paused\n");
 		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
 		while (!cancelled() && access(pauseFile, F_OK) != 0 && std::chrono::steady_clock::now() < deadline)
