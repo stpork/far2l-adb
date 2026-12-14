@@ -13,6 +13,7 @@ prefix = r'''
 #include <functional>
 #include <memory>
 #include <optional>
+#include <cstring>
 #include <strings.h>
 #include <cstdio>
 #include <cassert>
