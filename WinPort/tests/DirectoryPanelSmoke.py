@@ -184,18 +184,20 @@ def check_copy_through_parent(executable, root, missing=False):
         terminal.close()
 
 
-def check_resumed_move(executable, root, target, replace, write_only=False, bad_prefix=False):
+def check_resumed_move(executable, root, target, replace, write_only=False, bad_prefix=False, empty=False):
     source = root / "source"
     source.mkdir(parents=True)
     item, destination = source / "file.dat", target / "file.dat"
-    original = b"matching prefix" + bytes(range(256)) * 300
+    original = b"" if empty else b"matching prefix" + bytes(range(256)) * 300
     item.write_bytes(original)
     item.chmod(0o400)
     prefix = b"wrong prefix" if bad_prefix else b"matching prefix"
-    destination.write_bytes(b"" if write_only else prefix)
-    if write_only:
+    destination.write_bytes(b"" if empty or write_only else prefix)
+    if empty:
+        destination.chmod(0)
+    elif write_only:
         destination.chmod(0o200)
-    elif bad_prefix:
+    elif bad_prefix or replace == "before-write":
         destination.chmod(0o444)
     options = ("-set:Language.Main=English", "-set:System.HowCopySymlink=0", "-set:System.UseCOW=0",
                "-set:System.SudoEnabled=0", "-set:Confirmations.RO=1")
@@ -209,9 +211,33 @@ def check_resumed_move(executable, root, target, replace, write_only=False, bad_
         row, column = wait_position(terminal, b"esume")
         terminal.output.clear()
         click(terminal, column, row)
-        if bad_prefix:
+        if bad_prefix or empty or replace == "before-write":
             terminal.wait_for(b"The file is read only", b"{ Resume }")
+            if replace == "before-write":
+                preserved = destination.with_name("original.data")
+                destination.rename(preserved)
+                destination.write_bytes(prefix)
+                destination.chmod(0o600)
             terminal.send(b"\r")
+        if replace == "before-write":
+            terminal.wait_for(b"Cannot move")
+            terminal.send(b"\x1b")
+            terminal.wait_panel_refresh(source, previous_reads)
+            if (item.read_bytes() != original or destination.read_bytes() != prefix or preserved.read_bytes() != prefix
+                    or destination.stat().st_mode & 0o777 != 0o600 or preserved.stat().st_mode & 0o777 != 0o444):
+                raise RuntimeError("F6 changed files after the destination was replaced before writing")
+            print("F6 rejected a new target with the same prefix before writing")
+            return
+        if empty:
+            terminal.wait_for(b"Do you wish to delete it?")
+            terminal.send(b"d")
+            terminal.wait_panel_refresh(source, previous_reads)
+            result = destination.stat()
+            if item.exists() or result.st_size != 0 or result.st_mode & 0o777:
+                raise RuntimeError("empty F6 resume did not preserve the protected destination")
+            print("F6 finished an empty resume while retaining mode 0000")
+            return
+        if bad_prefix:
             terminal.wait_for(b"Cannot move")
             terminal.send(b"\x1b")
             terminal.wait_panel_refresh(source, previous_reads)
@@ -305,6 +331,11 @@ def main():
             with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
                 check_resumed_move(executable, root / "rprobe-bad-prefix", pathlib.Path(target).resolve(),
                                    None, bad_prefix=True)
+            with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
+                check_resumed_move(executable, root / "rprobe-before-write", pathlib.Path(target).resolve(),
+                                   "before-write")
+            with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
+                check_resumed_move(executable, root / "rprobe-empty", pathlib.Path(target).resolve(), None, empty=True)
             if sys.platform.startswith("linux"):
                 with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
                     check_resumed_move(executable, root / "rprobe-write-only", pathlib.Path(target).resolve(),
