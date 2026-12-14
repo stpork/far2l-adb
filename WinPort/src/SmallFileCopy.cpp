@@ -315,6 +315,16 @@ bool SmallFileCopy::Stage(const std::string &directory, const std::vector<File> 
 		if (cancelled())
 			state.Cancel.store(true, std::memory_order_relaxed);
 	}
+#ifdef TESTING
+	const char *pauseFile = std::getenv("FAR2L_TEST_SMALL_COPY_PAUSE_FILE");
+	const char *pauseBatch = std::getenv("FAR2L_TEST_SMALL_COPY_PAUSE_BATCH");
+	if (pauseFile && pauseBatch && state.Generation == std::strtoul(pauseBatch, nullptr, 10)) {
+		fprintf(stderr, "SmallFileCopy: publication paused\n");
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+		while (!cancelled() && access(pauseFile, F_OK) != 0 && std::chrono::steady_clock::now() < deadline)
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+#endif
 #ifdef __APPLE__
 	if (OpenSources) {
 		const auto ready = std::find_if(state.Stages.begin(), state.Stages.end(),

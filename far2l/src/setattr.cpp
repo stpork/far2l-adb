@@ -851,6 +851,10 @@ static bool ReadFileTime(const FILETIME &OriginalFileTime, FILETIME &FileTime, c
 	WORD time[4]{};
 	GetFileDateAndTime(OSrcDate, date, ARRAYSIZE(date), GetDateSeparator());
 	GetFileDateAndTime(OSrcTime, time, ARRAYSIZE(time), GetTimeSeparator());
+	const auto omitted = [](WORD value) { return value == static_cast<WORD>(-1); };
+	if (std::all_of(std::begin(date), std::end(date), omitted)
+			&& std::all_of(std::begin(time), std::end(time), omitted))
+		return false;
 	const auto replace = [](WORD &field, WORD value) {
 		if (value != (WORD)-1)
 			field = value;

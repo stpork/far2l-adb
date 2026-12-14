@@ -31,6 +31,7 @@ public:
 	explicit SmallFileCopy(int workers);
 	~SmallFileCopy();
 	bool Enabled() const { return Limit >= 2; }
+	bool KeepsSourcesOpen() const { return OpenSources; }
 	bool Stage(const std::string &directory, const std::vector<File> &files,
 			const std::function<bool()> &cancelled);
 	bool Publish(size_t index);

@@ -115,6 +115,37 @@ def check_copy_preflight(executable, root):
         terminal.close()
 
 
+
+def check_move_through_parent(executable, root):
+    source = root / "source"
+    item = source / "workload"
+    item.mkdir(parents=True)
+    (item / "child").write_text("payload")
+    inode = item.stat().st_ino
+    left_parent, actual_parent = root / "left-parent", root / "actual-parent"
+    left_parent.mkdir()
+    (actual_parent / "child").mkdir(parents=True)
+    (left_parent / "link").symlink_to(actual_parent / "child", target_is_directory=True)
+    destination = left_parent / "link" / ".." / "renamed"
+    options = ("-set:Language.Main=English", "-set:System.HowCopySymlink=0")
+    terminal = Terminal(executable, root / "profile", source, left_parent, None, options)
+    try:
+        terminal.select_first()
+        terminal.send(b"\x1b[17~")
+        terminal.wait_for(b"Rename/Move")
+        previous_reads = terminal.panel_reads(source)
+        terminal.send(b"\x19" + os.fsencode(destination) + b"\r")
+        terminal.wait_panel_refresh(source, previous_reads)
+        moved = actual_parent / "renamed"
+        if item.exists() or (left_parent / "renamed").exists() or moved.stat().st_ino != inode:
+            raise RuntimeError("F6 resolved the parent before resolving the symlink")
+        if (moved / "child").read_text() != "payload":
+            raise RuntimeError("F6 moved the wrong contents")
+        print("F6 resolved a parent component through the symlink and preserved the inode")
+    finally:
+        terminal.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("far2l", type=pathlib.Path)
@@ -125,6 +156,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="far2l-panel-") as directory:
         root = pathlib.Path(directory).resolve()
         check_copy_preflight(executable, root / "preflight")
+        check_move_through_parent(executable, root / "parent-move")
         if args.move_target:
             with tempfile.TemporaryDirectory(prefix="far2l-move-", dir=args.move_target) as target:
                 check_move(executable, root, pathlib.Path(target).resolve())
