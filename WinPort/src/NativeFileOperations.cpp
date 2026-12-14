@@ -91,14 +91,18 @@ int ReplaceHardLinkNative(const char *source, const char *target, const struct s
 		{
 			if (changed) {
 				const int error = errno;
-				fchmodat(fd, ".", mode, 0);
+				struct stat current{};
+				if (fstat(fd, &current) != 0
+						|| ((current.st_mode & 07777) == (mode | S_IWUSR) && fchmodat(fd, ".", mode, 0) != 0))
+					perror("far2l: restore hardlink parent permissions");
 				errno = error;
 			}
 		}
 	} restoreMode{parent, static_cast<mode_t>(parentStat.st_mode & 07777)};
 	if (mkdirat(parent, staging.c_str(), 0700) != 0) {
 		// A confirmed replacement may temporarily grant write access to its owned parent.
-		if (errno != EACCES || parentStat.st_uid != geteuid() || (restoreMode.mode & S_IWUSR)
+		// Changing an owned setgid directory's mode can clear its group inheritance bit.
+		if (errno != EACCES || parentStat.st_uid != geteuid() || (restoreMode.mode & (S_IWUSR | S_ISGID))
 				|| (approved.st_mode & S_IWUSR) || fchmodat(parent, ".", restoreMode.mode | S_IWUSR, 0) != 0)
 			return -1;
 		restoreMode.changed = true;
