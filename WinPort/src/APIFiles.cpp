@@ -1083,7 +1083,8 @@ extern "C"
 		if (!cursor->Iterate(lpFindFileData)) {
 			const int error = errno;
 			cursor.reset();
-			WINPORT(SetLastError)(error ? error : ERROR_FILE_NOT_FOUND);
+			const int empty = (dwFlags & FIND_FILE_FLAG_EMPTY_AS_EOF) ? ERROR_NO_MORE_FILES : ERROR_FILE_NOT_FOUND;
+			WINPORT(SetLastError)(error ? error : empty);
 			return INVALID_HANDLE_VALUE;
 		}
 

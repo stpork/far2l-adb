@@ -169,7 +169,7 @@ class ShellFileTransfer
 	std::unique_ptr<ShellCopyFileExtendedAttributes> _XAttrCopyPtr;
 
 	void Undo();
-	void VerifyMoveResumePrefix();
+	void VerifyMoveResume(off_t length, bool compareData);
 	void RetryCancel(const wchar_t *Text, const wchar_t *Object);
 	DWORD PieceWrite(const void *Data, DWORD Size);
 	DWORD PieceWriteHole(DWORD Size);

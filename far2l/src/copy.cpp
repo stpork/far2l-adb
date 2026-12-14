@@ -3613,7 +3613,7 @@ static bool SameFileVersion(const struct stat &a, const struct stat &b)
 			&& a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
 }
 
-void ShellFileTransfer::VerifyMoveResumePrefix()
+void ShellFileTransfer::VerifyMoveResume(off_t length, bool compareData)
 {
 	struct stat source{}, target{};
 	if (sdc_fstat(_SrcFile.Descriptor(), &source) != 0 || sdc_fstat(_DestFile.Descriptor(), &target) != 0)
@@ -3621,51 +3621,56 @@ void ShellFileTransfer::VerifyMoveResumePrefix()
 
 	if (!S_ISREG(source.st_mode) || !S_ISREG(target.st_mode)
 			|| (source.st_dev == target.st_dev && source.st_ino == target.st_ino)
-			|| target.st_size != _AppendPos || _AppendPos < 0 || _AppendPos > source.st_size
+			|| target.st_size != length || length < 0 || length > source.st_size
 			|| static_cast<uint64_t>(source.st_size) != _SrcData.nFileSize)
 		throw ErrnoSaver(EINVAL);
 
-	if (_AppendPos == 0) {
-		_MoveResumeSource = source;
-		return;
-	}
-
-	// Use a buffered reader even if the destination was opened for direct I/O.
-	File prefix;
-	if (!prefix.Open(_strDestName, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-				OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN))
-		throw ErrnoSaver();
-	struct stat reader{};
-	if (sdc_fstat(prefix.Descriptor(), &reader) != 0)
-		throw ErrnoSaver();
-	if (!SameFileVersion(target, reader))
+	if (_MoveResumeSource && !SameFileVersion(source, *_MoveResumeSource))
 		throw ErrnoSaver(EIO);
 
-	std::vector<char> target_bytes(std::min<int64_t>(_AppendPos, COPY_PIECE_MINIMAL));
-	for (int64_t left = _AppendPos; left > 0;) {
-		ProgressUpdate(_ProgressState, false, _SrcData, _strDestName);
-		if (_ProgressState.Progress->Cancelled())
-			throw ErrnoSaver(ECANCELED);
-
-		DWORD chunk = static_cast<DWORD>(std::min<int64_t>(left, target_bytes.size()));
-		DWORD src_read = 0, target_read = 0;
-		if (!_SrcFile.Read(_CopyBuffer.Ptr, chunk, &src_read)
-				|| !prefix.Read(target_bytes.data(), chunk, &target_read))
+	if (compareData) {
+		// Use a buffered reader even if the destination was opened for direct I/O.
+		File readerFile;
+		if (!readerFile.Open(_strDestName, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+					OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN))
 			throw ErrnoSaver();
-		if (src_read != chunk || target_read != chunk
-				|| std::memcmp(_CopyBuffer.Ptr, target_bytes.data(), chunk) != 0)
+		struct stat reader{};
+		if (sdc_fstat(readerFile.Descriptor(), &reader) != 0)
+			throw ErrnoSaver();
+		if (!SameFileVersion(target, reader))
 			throw ErrnoSaver(EIO);
-		left-= chunk;
+
+		if (!_SrcFile.SetPointer(0, nullptr, FILE_BEGIN))
+			throw ErrnoSaver();
+
+		std::vector<char> target_bytes(std::min<int64_t>(length, COPY_PIECE_MINIMAL));
+		for (int64_t left = length; left > 0;) {
+			ProgressUpdate(_ProgressState, false, _SrcData, _strDestName);
+			if (_ProgressState.Progress->Cancelled())
+				throw ErrnoSaver(ECANCELED);
+
+			DWORD chunk = static_cast<DWORD>(std::min<int64_t>(left, target_bytes.size()));
+			DWORD src_read = 0, target_read = 0;
+			if (!_SrcFile.Read(_CopyBuffer.Ptr, chunk, &src_read)
+					|| !readerFile.Read(target_bytes.data(), chunk, &target_read))
+				throw ErrnoSaver();
+			if (src_read != chunk || target_read != chunk
+					|| std::memcmp(_CopyBuffer.Ptr, target_bytes.data(), chunk) != 0)
+				throw ErrnoSaver(EIO);
+			left-= chunk;
+		}
 	}
 
-	struct stat checked{};
-	if (sdc_fstat(_SrcFile.Descriptor(), &checked) != 0
-			|| sdc_fstat(_DestFile.Descriptor(), &reader) != 0)
+	struct stat checkedSource{}, checkedTarget{}, namedTarget{};
+	if (sdc_fstat(_SrcFile.Descriptor(), &checkedSource) != 0
+			|| sdc_fstat(_DestFile.Descriptor(), &checkedTarget) != 0
+			|| sdc_stat(_strDestName.GetMB().c_str(), &namedTarget) != 0)
 		throw ErrnoSaver();
-	if (!SameFileVersion(source, checked) || !SameFileVersion(target, reader))
+	if (!SameFileVersion(source, checkedSource) || !SameFileVersion(target, checkedTarget)
+			|| !SameFileVersion(checkedTarget, namedTarget))
 		throw ErrnoSaver(EIO);
 
-	_MoveResumeSource = checked;
+	_MoveResumeSource = checkedSource;
 }
 
 ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA_EX &SrcData,
@@ -3749,7 +3754,7 @@ ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA
 				throw ErrnoSaver();
 			}
 			if (_Flags.MOVE)
-				VerifyMoveResumePrefix();
+				VerifyMoveResume(_AppendPos, _AppendPos != 0);
 			else if (!_SrcFile.SetPointer(_AppendPos, nullptr, FILE_BEGIN))
 				throw ErrnoSaver();
 		}
@@ -3830,24 +3835,24 @@ void ShellFileTransfer::Do()
 			_ProgressState.TotalCopiedSize+= BytesWritten;
 	}
 
+	const bool fileDestination = !apiIsDevNull(_strDestName);
+	if (fileDestination && _LastWriteWasHole) {
+		while (!_DestFile.SetEnd()) {
+			RetryCancel(Msg::CopyWriteError, _strDestName);
+		}
+	}
+
 	if (_MoveResumeSource) {
-		struct stat source{};
-		if (sdc_fstat(_SrcFile.Descriptor(), &source) != 0)
-			throw ErrnoSaver();
-		if (!SameFileVersion(source, *_MoveResumeSource)
-				|| _ProgressState.CurCopiedSize != static_cast<uint64_t>(source.st_size - _AppendPos))
+		const auto length = _MoveResumeSource->st_size;
+		if (_ProgressState.CurCopiedSize != static_cast<uint64_t>(length - _AppendPos))
 			throw ErrnoSaver(EIO);
+		// There is no pre-existing prefix to verify for an empty, write-only target.
+		VerifyMoveResume(length, _AppendPos != 0);
 	}
 	_SrcFile.Close();
 
-	if (!apiIsDevNull(_strDestName))	// avoid sudo prompt when copying to /dev/null
+	if (fileDestination)
 	{
-		if (_LastWriteWasHole) {
-			while (!_DestFile.SetEnd()) {
-				RetryCancel(Msg::CopyWriteError, _strDestName);
-			}
-		}
-
 		if (_XAttrCopyPtr)
 			_XAttrCopyPtr->ApplyToCopied(_DestFile);
 
