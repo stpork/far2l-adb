@@ -252,13 +252,16 @@ def check_resumed_move(executable, root, target, replace, write_only=False, bad_
                 raise RuntimeError("rejected F6 resume modified a set-ID target")
             print("F6 preserved the set-ID target and source when appending was unsafe")
             return
-        if replace == "timestamp":
+        if replace in ("timestamp", "protected-mode"):
             terminal.wait_for(b"Cannot move")
             terminal.send(b"\x1b")
             terminal.wait_panel_refresh(source, previous_reads)
-            if item.read_bytes() != b"" or destination.stat().st_mtime_ns != protected.st_mtime_ns:
+            result = destination.stat()
+            if (item.read_bytes() != b"" or result.st_size != 0 or result.st_mode & 0o777
+                    or (result.st_dev, result.st_ino, result.st_mtime_ns)
+                    != (protected.st_dev, protected.st_ino, protected.st_mtime_ns)):
                 raise RuntimeError("F6 changed an empty file with protected metadata")
-            print("F6 preserved both files when it could not update a protected timestamp")
+            print(f"F6 preserved both files when it could not update protected metadata ({replace})")
             return
         if empty:
             terminal.wait_for(b"Do you wish to delete it?")
@@ -366,6 +369,10 @@ def main():
         same_volume = root / "same-volume"
         same_volume.mkdir()
         check_resumed_move(executable, root / "rprobe-copy-mode", same_volume, "copy-mode")
+        if os.geteuid():
+            with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=root) as target:
+                check_resumed_move(executable, root / "rprobe-protected-mode", pathlib.Path(target),
+                                   "protected-mode", empty=True)
         if args.move_target:
             with tempfile.TemporaryDirectory(prefix="far2l-move-", dir=args.move_target) as target:
                 check_move(executable, root, pathlib.Path(target).resolve())
