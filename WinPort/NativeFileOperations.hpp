@@ -15,6 +15,8 @@ int ReplaceHardLinkNative(const char *source, const char *target, const struct s
 
 // Takes ownership of a local file descriptor, including on failure.
 HANDLE AdoptLocalFileDescriptor(int fd);
+// Open an existing entry without blocking on a FIFO. The caller verifies the type on the descriptor.
+int OpenExistingFileNonblocking(LPCWSTR path, DWORD access, DWORD flags, bool localOnly = false);
 
 // Like WinPort ReadFile, with the EOF already observed by the read loop.
 BOOL ReadFileWithEnd(HANDLE handle, LPVOID buffer, DWORD size, LPDWORD bytesRead, bool &atEnd);

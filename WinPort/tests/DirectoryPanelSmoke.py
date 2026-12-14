@@ -194,13 +194,24 @@ def check_resumed_move(executable, root, target, replace, write_only=False, bad_
     prefix = b"wrong prefix" if bad_prefix else b"matching prefix"
     destination.write_bytes(b"" if empty or write_only else prefix)
     if empty:
+        stamp = 1_700_000_000_000_000_000
+        os.utime(item, ns=(stamp, stamp))
+        target_stamp = stamp + (1_000_000_000 if replace == "timestamp" else 0)
+        os.utime(destination, ns=(target_stamp, target_stamp))
         destination.chmod(0)
+        protected = destination.stat()
+    elif replace == "setid":
+        destination.chmod(0o4755)
+    elif replace == "copy-mode":
+        destination.chmod(0o644)
     elif write_only:
         destination.chmod(0o200)
-    elif bad_prefix or replace == "before-write":
+    elif bad_prefix or replace in ("before-write", "fifo"):
         destination.chmod(0o444)
     options = ("-set:Language.Main=English", "-set:System.HowCopySymlink=0", "-set:System.UseCOW=0",
                "-set:System.SudoEnabled=0", "-set:Confirmations.RO=1")
+    if empty and sys.platform.startswith("linux"):
+        options += ("-set:System.CopyXAttr=1",)
     terminal = Terminal(executable, root / "profile", source, target, None, options)
     try:
         terminal.select_first()
@@ -211,29 +222,52 @@ def check_resumed_move(executable, root, target, replace, write_only=False, bad_
         row, column = wait_position(terminal, b"esume")
         terminal.output.clear()
         click(terminal, column, row)
-        if bad_prefix or empty or replace == "before-write":
+        if bad_prefix or empty or replace in ("before-write", "fifo"):
             terminal.wait_for(b"The file is read only", b"{ Resume }")
-            if replace == "before-write":
+            if replace in ("before-write", "fifo"):
                 preserved = destination.with_name("original.data")
                 destination.rename(preserved)
-                destination.write_bytes(prefix)
-                destination.chmod(0o600)
+                if replace == "fifo":
+                    os.mkfifo(destination, 0o600)
+                else:
+                    destination.write_bytes(prefix)
+                    destination.chmod(0o600)
             terminal.send(b"\r")
-        if replace == "before-write":
+        if replace in ("before-write", "fifo"):
             terminal.wait_for(b"Cannot move")
             terminal.send(b"\x1b")
             terminal.wait_panel_refresh(source, previous_reads)
-            if (item.read_bytes() != original or destination.read_bytes() != prefix or preserved.read_bytes() != prefix
+            unchanged = destination.is_fifo() if replace == "fifo" else destination.read_bytes() == prefix
+            if (item.read_bytes() != original or not unchanged or preserved.read_bytes() != prefix
                     or destination.stat().st_mode & 0o777 != 0o600 or preserved.stat().st_mode & 0o777 != 0o444):
                 raise RuntimeError("F6 changed files after the destination was replaced before writing")
-            print("F6 rejected a new target with the same prefix before writing")
+            print(f"F6 rejected the replacement before writing ({replace})")
+            return
+        if replace == "setid":
+            terminal.wait_for(b"Cannot move")
+            terminal.send(b"\x1b")
+            terminal.wait_panel_refresh(source, previous_reads)
+            if (item.read_bytes() != original or destination.read_bytes() != prefix
+                    or destination.stat().st_mode & 0o7777 != 0o4755):
+                raise RuntimeError("rejected F6 resume modified a set-ID target")
+            print("F6 preserved the set-ID target and source when appending was unsafe")
+            return
+        if replace == "timestamp":
+            terminal.wait_for(b"Cannot move")
+            terminal.send(b"\x1b")
+            terminal.wait_panel_refresh(source, previous_reads)
+            if item.read_bytes() != b"" or destination.stat().st_mtime_ns != protected.st_mtime_ns:
+                raise RuntimeError("F6 changed an empty file with protected metadata")
+            print("F6 preserved both files when it could not update a protected timestamp")
             return
         if empty:
             terminal.wait_for(b"Do you wish to delete it?")
             terminal.send(b"d")
             terminal.wait_panel_refresh(source, previous_reads)
             result = destination.stat()
-            if item.exists() or result.st_size != 0 or result.st_mode & 0o777:
+            if (item.exists() or result.st_size != 0 or result.st_mode & 0o777
+                    or (result.st_dev, result.st_ino, result.st_mtime_ns)
+                    != (protected.st_dev, protected.st_ino, protected.st_mtime_ns)):
                 raise RuntimeError("empty F6 resume did not preserve the protected destination")
             print("F6 finished an empty resume while retaining mode 0000")
             return
@@ -255,6 +289,13 @@ def check_resumed_move(executable, root, target, replace, write_only=False, bad_
             print("F6 left both files intact when the empty destination could not be verified")
             return
         terminal.wait_for(b"Do you wish to delete it?")
+        if replace == "copy-mode":
+            terminal.send(b"d")
+            terminal.wait_panel_refresh(source, previous_reads)
+            if item.exists() or destination.read_bytes() != original or destination.stat().st_mode & 0o777 != 0o400:
+                raise RuntimeError("same-volume F6 resume did not apply source access mode")
+            print("Same-volume F6 applied source access mode before deleting the original")
+            return
         if replace is not None:
             replaced = item if replace == "source" else destination
             preserved = replaced.with_name("original.data")
@@ -322,6 +363,9 @@ def main():
         check_move_through_parent(executable, root / "parent-move")
         check_copy_through_parent(executable, root / "parent-copy")
         check_copy_through_parent(executable, root / "parent-copy-missing", missing=True)
+        same_volume = root / "same-volume"
+        same_volume.mkdir()
+        check_resumed_move(executable, root / "rprobe-copy-mode", same_volume, "copy-mode")
         if args.move_target:
             with tempfile.TemporaryDirectory(prefix="far2l-move-", dir=args.move_target) as target:
                 check_move(executable, root, pathlib.Path(target).resolve())
@@ -331,11 +375,13 @@ def main():
             with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
                 check_resumed_move(executable, root / "rprobe-bad-prefix", pathlib.Path(target).resolve(),
                                    None, bad_prefix=True)
-            with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
-                check_resumed_move(executable, root / "rprobe-before-write", pathlib.Path(target).resolve(),
-                                   "before-write")
-            with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
-                check_resumed_move(executable, root / "rprobe-empty", pathlib.Path(target).resolve(), None, empty=True)
+            for variant in ("before-write", "fifo", "setid"):
+                with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
+                    check_resumed_move(executable, root / f"rprobe-{variant}", pathlib.Path(target).resolve(), variant)
+            for variant in (None, "timestamp") if os.geteuid() else (None,):
+                with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
+                    check_resumed_move(executable, root / f"rprobe-empty-{variant}", pathlib.Path(target).resolve(),
+                                       variant, empty=True)
             if sys.platform.startswith("linux"):
                 with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
                     check_resumed_move(executable, root / "rprobe-write-only", pathlib.Path(target).resolve(),
