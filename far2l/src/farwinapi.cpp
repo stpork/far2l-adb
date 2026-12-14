@@ -32,6 +32,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
 #include "headers.hpp"
+#include "NativeFileOperations.hpp"
 
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -139,9 +140,21 @@ bool File::Open(LPCWSTR Object, DWORD DesiredAccess, DWORD ShareMode, const DWOR
 	return Handle != INVALID_HANDLE_VALUE;
 }
 
+bool File::AdoptLocalDescriptor(int fd)
+{
+	Close();
+	Handle = AdoptLocalFileDescriptor(fd);
+	return Opened();
+}
+
 bool File::Read(LPVOID Buffer, DWORD NumberOfBytesToRead, LPDWORD NumberOfBytesRead, LPOVERLAPPED Overlapped)
 {
 	return WINPORT(ReadFile)(Handle, Buffer, NumberOfBytesToRead, NumberOfBytesRead, Overlapped) != FALSE;
+}
+
+bool File::ReadWithEnd(LPVOID buffer, DWORD size, LPDWORD bytesRead, bool &atEnd)
+{
+	return ReadFileWithEnd(Handle, buffer, size, bytesRead, atEnd) != FALSE;
 }
 
 bool File::Write(LPCVOID Buffer, DWORD NumberOfBytesToWrite, LPDWORD NumberOfBytesWritten,
@@ -699,7 +712,7 @@ bool apiPathIsFile(LPCWSTR lpPathName)
 	return sdc_stat(Wide2MB(lpPathName).c_str(), &s) == 0 && S_ISREG(s.st_mode);
 }
 
-IUnmakeWritablePtr apiMakeWritable(LPCWSTR lpFileName)
+IUnmakeWritablePtr apiMakeWritable(LPCWSTR lpFileName, bool parentOnly)
 {
 	FARString strFullName;
 	ConvertNameToFull(lpFileName, strFullName);
@@ -754,7 +767,7 @@ IUnmakeWritablePtr apiMakeWritable(LPCWSTR lpFileName)
 		}
 	}
 
-	if (stat(um->target.c_str(), &s) == 0 && (s.st_mode & S_IWUSR) != S_IWUSR) {
+	if (!parentOnly && stat(um->target.c_str(), &s) == 0 && (s.st_mode & S_IWUSR) != S_IWUSR) {
 		if (chmod(um->target.c_str(), s.st_mode | S_IWUSR) == 0) {
 			um->target_mode = s.st_mode;
 		}
@@ -770,7 +783,7 @@ IUnmakeWritablePtr apiMakeWritable(LPCWSTR lpFileName)
 		}
 	}
 
-	if ((s.st_mode & S_IFMT) == S_IFREG		// calling sdc_fs_flags_get on special files useless and may stuck
+	if (!parentOnly && S_ISREG(s.st_mode)	// calling sdc_fs_flags_get on special files useless and may stuck
 			&& sdc_fs_flags_get(um->target.c_str(), &um->target_flags) != -1
 			&& FS_FLAGS_CONTAIN_IMMUTABLE(um->target_flags)) {
 		if (sdc_fs_flags_set(um->target.c_str(), FS_FLAGS_WITHOUT_IMMUTABLE(um->target_flags)) != -1) {

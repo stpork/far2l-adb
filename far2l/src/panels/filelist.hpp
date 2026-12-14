@@ -183,11 +183,18 @@ private:
 	FARString strPluginDizName;
 	FARString strFailedReadDir;
 	ListDataVec ListData;
+#ifdef __APPLE__
+	bool MayHaveUnorderedEntries = false;
+#endif
 	std::map<std::wstring, FARString> SymlinksCache;
 	HANDLE hPlugin;
 	DList<PrevDataItem *> PrevDataList;
 	DList<PluginsListItem *> PluginsList;
 	std::unique_ptr<IFSNotify> ListChange;
+#if defined(__linux__) || defined(__APPLE__)
+	FARString ListChangePath;
+	bool ListChangeRemoteEnabled = false;
+#endif
 	long UpperFolderTopFile, LastCurFile;
 	long ReturnCurrentFile;
 	long SelFileCount;
@@ -256,7 +263,7 @@ private:
 	void ReadFileNames(int KeepSelection, int IgnoreVisible, int DrawMessage, int CanBeAnnoying, int NoProgress);
 	void UpdatePlugin(int KeepSelection, int IgnoreVisible);
 
-	void MoveSelection(ListDataVec &NewList, ListDataVec &OldList);
+	void MoveSelection(ListDataVec &NewList, ListDataVec &OldList, bool FreshItems = false);
 	virtual int GetSelCount();
 	virtual int GetSelName(FARString *strName, DWORD &FileAttr, DWORD &FileMode, FAR_FIND_DATA_EX *fde = nullptr);
 	virtual void UngetSelName();

@@ -5,10 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-source = (ROOT / 'far2l/bootstrap/trash.sh').read_text()
-start = source.index('\n\tosascript')
-end = source.index('\n\nelse', start)
-branch = source[start:end]
+script = ROOT / 'far2l/bootstrap/trash.sh'
 with tempfile.TemporaryDirectory(prefix='far2l-trash-') as directory:
     path = Path(directory)
     stub = path / 'osascript'
@@ -20,12 +17,12 @@ with tempfile.TemporaryDirectory(prefix='far2l-trash-') as directory:
     )
     stub.chmod(0o700)
     script_log = path / 'script'
-    env = dict(os.environ, PATH=directory, FAR2L_TEST_TRASH_SCRIPT=str(script_log))
+    env = dict(os.environ, HOME=directory, PATH=directory, FAR2L_TEST_TRASH_SCRIPT=str(script_log))
     scripts = []
     for name in ["O'Brien.txt", 'a "quoted" name.txt', 'a\\b.txt', 'a\nb.txt']:
         original = str(path / name)
         result = subprocess.run(
-            ['/bin/sh', '-ec', branch, 'trash.sh', original, str(path / 'error')],
+            ['/bin/sh', str(script), original, str(path / 'error')],
             check=True, capture_output=True, env=env,
         )
         assert result.stdout == os.fsencode(original)

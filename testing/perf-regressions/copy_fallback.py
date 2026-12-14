@@ -15,7 +15,7 @@ int error_code=0,calls=0;
 long fake_copy(int,void*,int,void*,unsigned,int){++calls;errno=error_code;return error_code ? -1 : 7;}
 namespace Msg {const wchar_t *CopyWriteError=L"write";}
 struct Transfer {
-bool _UseCOW=true;unsigned fallbacks=0;
+bool _UseCOW=true, _WroteDestination=false;unsigned fallbacks=0;
 struct {int Descriptor(){return 1;}} _SrcFile,_DestFile;
 struct {unsigned Size=65536;} _CopyBuffer;
 const wchar_t *_strDestName=L"dest";
