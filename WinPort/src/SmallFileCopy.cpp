@@ -54,6 +54,11 @@ bool MatchesSource(const SmallFileCopy::File &file, const struct stat &current)
 }
 
 #if defined(__linux__) && defined(O_TMPFILE) && defined(O_PATH) && defined(AT_EMPTY_PATH)
+bool UnnamedFileUnsupported(int error)
+{
+	return error == EOPNOTSUPP || error == EINVAL || error == EISDIR || error == ENOSYS;
+}
+
 void DescriptorPath(char (&path)[64], int fd)
 {
 	snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
@@ -169,7 +174,7 @@ struct SmallFileCopy::State
 		const mode_t createMode = file.CopyMode ? (file.Mode | S_IWUSR) & 0777 : 0644;
 		const int fd = openat(Folder, ".", O_WRONLY | O_CLOEXEC | O_TMPFILE, createMode);
 		if (fd == -1) {
-			if (errno == EOPNOTSUPP || errno == EINVAL || errno == EISDIR || errno == ENOSYS)
+			if (UnnamedFileUnsupported(errno))
 				CanStage.store(false, std::memory_order_relaxed);
 			return;
 		}
@@ -278,6 +283,21 @@ SmallFileCopy::SmallFileCopy(int workers) : Limit(workers == -1 ? 4 : std::clamp
 #endif
 }
 SmallFileCopy::~SmallFileCopy() = default;
+
+#if defined(__linux__)
+bool SmallFileCopy::ProbeDestination(const std::string &directory)
+{
+#if defined(O_TMPFILE) && defined(O_PATH) && defined(AT_EMPTY_PATH)
+	// Bypass batch preflight on destinations that cannot stage unnamed files.
+	const Descriptor probe(open(directory.c_str(), O_WRONLY | O_CLOEXEC | O_TMPFILE, 0600));
+	if (probe.Get() == -1 && UnnamedFileUnsupported(errno))
+		Limit = 0;
+#else
+	(void)directory;
+#endif
+	return Enabled();
+}
+#endif
 
 bool SmallFileCopy::Stage(const std::string &directory, const std::vector<File> &files,
 		const std::function<bool()> &cancelled)

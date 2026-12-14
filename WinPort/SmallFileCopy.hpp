@@ -32,6 +32,9 @@ public:
 	~SmallFileCopy();
 	bool Enabled() const { return Limit >= 2; }
 	bool KeepsSourcesOpen() const { return OpenSources; }
+#if defined(__linux__)
+	bool ProbeDestination(const std::string &directory);
+#endif
 	bool Stage(const std::string &directory, const std::vector<File> &files,
 			const std::function<bool()> &cancelled);
 	bool Publish(size_t index);
