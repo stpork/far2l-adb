@@ -93,7 +93,14 @@ int WINAPI MkHardLink(const wchar_t *ExistingName, const wchar_t *NewName)
 #if defined(__APPLE__) || defined(__linux__)
 int ReplaceHardLink(const wchar_t *existingName, const wchar_t *newName, const struct stat &approved)
 {
-	return sdc_replace_hardlink(SymSubject(existingName).c_str(), SymName(existingName, newName).c_str(), &approved) == 0;
+	const int result = sdc_replace_hardlink(SymSubject(existingName).c_str(), SymName(existingName, newName).c_str(), &approved);
+	if (result > 0) {
+		WINPORT(SetLastError)(errno);
+		FARString parent = newName;
+		CutToSlash(parent);
+		Message(MSG_WARNING | MSG_ERRORTYPE, 1, Msg::Warning, Msg::SetAttrCannotFor, parent, Msg::Ok);
+	}
+	return result >= 0;
 }
 #endif
 

@@ -1743,13 +1743,22 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 					staged = false;
 				}
 			}
-			const auto code = ShellCopyOneFile(item.Source, item.Data, destination, item.KeepPathPos, 0, takeSource);
+			FAR_FIND_DATA_EX current;
+			current.Clear();
+			if (!apiGetFindDataForExactPathName(item.Source, current)
+					|| (current.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+							== FILE_ATTRIBUTE_DIRECTORY) {
+				Message(Flags.ErrorMessageFlags, 1, Msg::Error, Msg::CannotCopy, item.Source, Msg::Ok);
+				success = false;
+				break;
+			}
+			const auto code = ShellCopyOneFile(item.Source, current, destination, item.KeepPathPos, 0, takeSource);
 			if (code == COPY_CANCEL) {
 				success = false;
 				break;
 			}
 			if (code == COPY_NEXT) {
-				const auto remaining = item.Data.nFileSize - CurCopiedSize;
+				const auto remaining = item.Data.nFileSize - std::min(item.Data.nFileSize, CurCopiedSize);
 				TotalCopiedSize += remaining;
 				TotalSkippedSize += remaining;
 			}
@@ -2573,7 +2582,7 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 			} else {
 				do {
 					CopyCode = ShellCopyFile(Src, SrcData, strDestPath, Append, Resume, TakeSource,
-							approvedHardLinkTarget ? &*approvedHardLinkTarget : nullptr);
+							approvedHardLinkTarget ? &*approvedHardLinkTarget : nullptr, DestData.dwUnixMode);
 				} while (CopyCode == COPY_RETRY);
 
 				switch (CopyCode) {
@@ -2614,7 +2623,7 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 						approvedHardLinkTarget ? &*approvedHardLinkTarget : nullptr, DestData.dwUnixMode);
 			} while (CopyCode == COPY_RETRY);
 
-			if (!ResumeBeforeDelete && (Append || Resume) && DestData.dwUnixMode != 0
+			if (!(Flags.MOVE && Resume) && (Append || Resume) && DestData.dwUnixMode != 0
 					&& (CopyCode != COPY_SUCCESS || DestData.dwUnixMode != SrcData.dwUnixMode)) {
 				const std::string &mbDestPath = strDestPath.GetMB();
 				sdc_chmod(mbDestPath.c_str(), DestData.dwUnixMode);
@@ -2983,6 +2992,8 @@ ShellFileTransfer::~ShellFileTransfer()
 						&& _DestFile.SetPointer(_AppendPos, nullptr, FILE_BEGIN))
 					_DestFile.SetEnd();
 			}
+			if (_ResumeModeToRestore && !_DestFile.Chmod(_ResumeModeToRestore))
+				perror("far2l: restore resumed move destination permissions");
 			_DestFile.Close();
 
 			if (_AppendPos == -1) {
@@ -3000,6 +3011,7 @@ ShellFileTransfer::~ShellFileTransfer()
 
 std::optional<VerifiedMoveResume> ShellFileTransfer::Do(mode_t resumeMode)
 {
+	_ResumeModeToRestore = _MoveResumeSource ? resumeMode : 0;
 	CP->SetProgressValue(0, 0);
 
 	for (;;) {
@@ -3066,8 +3078,9 @@ std::optional<VerifiedMoveResume> ShellFileTransfer::Do(mode_t resumeMode)
 
 	std::optional<VerifiedMoveResume> verified;
 	if (_MoveResumeSource) {
-		if (resumeMode)
-			_DestFile.Chmod(resumeMode);
+		if (_ResumeModeToRestore && !_DestFile.Chmod(_ResumeModeToRestore))
+			throw ErrnoSaver();
+		_ResumeModeToRestore = 0;
 		const auto target = VerifyMoveResume(_MoveResumeSource->st_size);
 		FARString destination;
 		ConvertNameToFull(_strDestName, destination);

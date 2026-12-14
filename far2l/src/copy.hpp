@@ -135,6 +135,7 @@ class ShellFileTransfer
 	DWORD _ModeToCreateWith = 0;
 	struct stat _MoveResumeSourceEntry{};
 	std::optional<struct stat> _MoveResumeSource;
+	mode_t _ResumeModeToRestore = 0;
 
 	File _SrcFile, _DestFile, _ResumeTargetReader;
 	bool _LastWriteWasHole = false;
