@@ -82,14 +82,14 @@ namespace
 		DWORD end = 0;
 	};
 
-	Result Enumerate(const fs::path &path, const char *mode, bool allowUnordered = true)
+	Result Enumerate(const fs::path &path, const char *mode, bool allowUnordered = true, DWORD extraFlags = 0)
 	{
 		Require(setenv("FAR2L_TEST_ENUMERATION", mode, 1) == 0, "set test mode");
 		// mkdtemp uses an ASCII path. The directory entries also exercise
 		// WinPort's conversion of non-ASCII names.
 		const auto pattern = (path / "*").wstring();
 		WIN32_FIND_DATAW entry;
-		DWORD flags = FIND_FILE_FLAG_NO_CUR_UP;
+		DWORD flags = FIND_FILE_FLAG_NO_CUR_UP | extraFlags;
 		if (allowUnordered)
 			flags|= FIND_FILE_FLAG_ALLOW_UNORDERED;
 		const auto handle = WINPORT(FindFirstFileWithFlags)(pattern.c_str(), &entry, flags);
@@ -369,6 +369,10 @@ int main(int argc, char **argv)
 		TestRename(root);
 		fs::create_directory(root / "empty");
 		Require(Enumerate(root / "empty", "").end == ERROR_FILE_NOT_FOUND, "empty directory");
+		Require(Enumerate(root / "empty", "", false, FIND_FILE_FLAG_EMPTY_AS_EOF).end == ERROR_NO_MORE_FILES,
+				"opened empty directory in strict scan");
+		Require(Enumerate(root / "missing", "", false, FIND_FILE_FLAG_EMPTY_AS_EOF).end == ERROR_FILE_NOT_FOUND,
+				"missing directory in strict scan");
 		WriteFile(root / "resume.dat");
 		TestReadWithEnd(root / "resume.dat");
 		WIN32_FIND_DATAW single;

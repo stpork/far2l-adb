@@ -147,6 +147,8 @@ void ScanTree::StartEnumSubdir()
 		WinPortFindFlags|= FIND_FILE_FLAG_ALLOW_UNORDERED;
 	if (Flags.Check(FSCANTREE_REGULAR_NAMES))
 		WinPortFindFlags|= FIND_FILE_FLAG_REGULAR_NAMES;
+	if (Flags.Check(FSCANTREE_STOP_ON_ERROR))
+		WinPortFindFlags|= FIND_FILE_FLAG_EMPTY_AS_EOF;
 
 	strFindPath+= L'*';		// append temporary asterisk
 
@@ -176,7 +178,7 @@ bool ScanTree::ScanDir::GetNext(FAR_FIND_DATA_EX *fdata, bool FilesFirst, bool S
 			if (!Enumer->Get(*fdata)) {
 				const int error = errno;
 				Enumer.reset();
-				if (StopOnError && error && error != ERROR_NO_MORE_FILES && error != ERROR_FILE_NOT_FOUND) {
+				if (StopOnError && error && error != ERROR_NO_MORE_FILES) {
 					Error = error;
 					return false;
 				}
