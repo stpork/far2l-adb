@@ -153,7 +153,9 @@ void FileList::ReadFileNames(int KeepSelection, int IgnoreVisible, int DrawMessa
 	FileListItem *CurPtr = nullptr;
 	ListDataVec OldData;
 	FARString strCurName, strNextCurName;
+#if !defined(__linux__) && !defined(__APPLE__)
 	CloseChangeNotification();
+#endif
 
 	if (this != CtrlObject->Cp()->LeftPanel && this != CtrlObject->Cp()->RightPanel)
 		return;
@@ -165,6 +167,7 @@ void FileList::ReadFileNames(int KeepSelection, int IgnoreVisible, int DrawMessa
 	{
 		FARString strReadDir = strCurDir;
 		if (!SetCurPath()) {
+			CloseChangeNotification();
 			if (strCurDir == strReadDir)
 				strFailedReadDir = strReadDir;
 			else
@@ -193,6 +196,13 @@ void FileList::ReadFileNames(int KeepSelection, int IgnoreVisible, int DrawMessa
 		}
 	}
 	strFailedReadDir.Clear();
+#if defined(__linux__) || defined(__APPLE__)
+	// Start watching before reading the directory. Events generated during
+	// enumeration stay pending for a subsequent refresh.
+	if (!ListChange || ListChangePath != strCurDir || ListChangeRemoteEnabled != (Opt.AutoUpdateRemoteDrive != 0)
+			|| !ListChange->Reset())
+		CreateChangeNotification(FALSE);
+#endif
 	SortGroupsRead = FALSE;
 
 	if (GetFocus())
@@ -480,7 +490,9 @@ void FileList::ReadFileNames(int KeepSelection, int IgnoreVisible, int DrawMessa
 	const auto highlightEnd = profileRead ? ReadClock::now() : ReadClock::time_point{};
 #endif
 
+#if !defined(__linux__) && !defined(__APPLE__)
 	CreateChangeNotification(FALSE);
+#endif
 	CorrectPosition();
 
 #ifdef TESTING
@@ -604,14 +616,22 @@ void FileList::CreateChangeNotification(int CheckTree)
 	}
 
 	if (Opt.AutoUpdateRemoteDrive || (!Opt.AutoUpdateRemoteDrive && DriveType != DRIVE_REMOTE)) {
-		ListChange.reset();
 		ListChange.reset(IFSNotify_Create(strCurDir.GetMB(), CheckTree != FALSE, FSNW_NAMES_AND_STATS));
+#if defined(__linux__) || defined(__APPLE__)
+		if (ListChange && !CheckTree) {
+			ListChangePath = strCurDir;
+			ListChangeRemoteEnabled = Opt.AutoUpdateRemoteDrive != 0;
+		}
+#endif
 	}
 }
 
 void FileList::CloseChangeNotification()
 {
 	ListChange.reset();
+#if defined(__linux__) || defined(__APPLE__)
+	ListChangePath.Clear();
+#endif
 }
 
 static int _cdecl SortSearchList(const void *el1, const void *el2)

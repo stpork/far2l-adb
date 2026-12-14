@@ -1,5 +1,6 @@
 #include "WinPort.h"
 #include "NativeFileOperations.hpp"
+#include "FSNotify.h"
 
 #include <array>
 #include <cerrno>
@@ -14,6 +15,7 @@
 #include <future>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <stdexcept>
@@ -320,6 +322,34 @@ namespace
 		fs::remove(to);
 	}
 
+#if defined(__linux__) || defined(__APPLE__)
+	void TestDirectoryWatch()
+	{
+		Fixture fixture;
+		auto directory = fixture.path / "watched";
+		fs::create_directory(directory);
+		std::unique_ptr<IFSNotify> watch(IFSNotify_Create(directory.string(), false, FSNW_NAMES_AND_STATS));
+		Require(watch && !watch->Check(), "register a clean directory watch");
+
+		WriteFile(directory / "first");
+		Require(watch->Check(), "observe a previous change");
+		Require(watch->Reset() && !watch->Check(), "reuse the watch before reading the same directory");
+
+		WIN32_FIND_DATAW entry{};
+		const auto pattern = (directory / "*").wstring();
+		const auto handle = WINPORT(FindFirstFileWithFlags)(pattern.c_str(), &entry, FIND_FILE_FLAG_NO_CUR_UP);
+		Require(handle != INVALID_HANDLE_VALUE, "open directory to simulate a panel scan");
+		WriteFile(directory / "during-scan");
+		while (WINPORT(FindNextFile)(handle, &entry)) {}
+		Require(WINPORT(FindClose)(handle), "close watched directory scan");
+		Require(watch->Check() && watch->Reset(), "keep a change that occurred during the scan pending");
+
+		fs::rename(directory, fixture.path / "old");
+		fs::create_directory(directory);
+		Require(!watch->Reset(), "reject the watch when the directory at that path was replaced");
+	}
+#endif
+
 	void TestReadWithEnd(const fs::path &file)
 	{
 		const auto name = file.wstring();
@@ -367,6 +397,9 @@ int main(int argc, char **argv)
 		TestCollationPrefixes();
 		TestFileTimeConversion();
 		TestRename(root);
+#if defined(__linux__) || defined(__APPLE__)
+		TestDirectoryWatch();
+#endif
 		fs::create_directory(root / "empty");
 		Require(Enumerate(root / "empty", "").end == ERROR_FILE_NOT_FOUND, "empty directory");
 		Require(Enumerate(root / "empty", "", false, FIND_FILE_FLAG_EMPTY_AS_EOF).end == ERROR_NO_MORE_FILES,
