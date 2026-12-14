@@ -147,10 +147,15 @@ def run(executable, scenario, batch_selected):
                 conflict.chmod(stat.S_IMODE((source / conflict.name).stat().st_mode))
                 release.touch()
             if revalidate_stage:
-                item = source / "f0010.dat"
+                marker = "SmallFileCopy: first staged file="
+                staged = next((line[len(marker):] for line in terminal.log.read_text().splitlines()
+                               if line.startswith(marker)), None)
+                if staged is None:
+                    raise RuntimeError("the first file had no completed stage")
+                item = source / staged
                 info = item.stat()
                 replacement = root / "replacement"
-                replacement.write_bytes(os.urandom(info.st_size))
+                replacement.write_bytes(os.urandom(max(info.st_size, 1)))
                 replacement.chmod(stat.S_IMODE(info.st_mode))
                 os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
                 replacement.replace(item)
@@ -235,6 +240,8 @@ def main():
         else:
             if scenario in staged_failures:
                 os.environ["FAR2L_TEST_SMALL_COPY_FAILURE"] = scenario.removeprefix("staged-")
+            else:
+                os.environ.pop("FAR2L_TEST_SMALL_COPY_FAILURE", None)
             run(executable, scenario, args.background_copy)
 
 
