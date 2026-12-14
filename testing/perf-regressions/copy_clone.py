@@ -1,5 +1,5 @@
 from common import section, check
-block=section('far2l/src/copy.cpp','#if defined(COW_SUPPORTED) && defined(__APPLE__)','\n\t\tResumeBeforeDelete = ShellFileTransfer(SrcName,')
+block = section('far2l/src/copy.cpp', '#if defined(COW_SUPPORTED) && defined(__APPLE__)', '\n#endif') + '\n#endif\n'
 check('Clone overwrite, append and resume fallback',r'''
 #include <cassert>
 #include <string>
