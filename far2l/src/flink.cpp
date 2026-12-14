@@ -153,7 +153,13 @@ int ReplaceHardLink(const wchar_t *existingName, const wchar_t *newName, const s
 		errno = EBUSY;
 		ours = false;
 	}
-	const bool linked = ours && linkat(AT_FDCWD, source.c_str(), temporary, "item", 0) == 0;
+	// Match the platform's link() semantics for a symbolic-link source.
+#ifdef __APPLE__
+	constexpr int linkFlags = AT_SYMLINK_FOLLOW;
+#else
+	constexpr int linkFlags = 0;
+#endif
+	const bool linked = ours && linkat(AT_FDCWD, source.c_str(), temporary, "item", linkFlags) == 0;
 	const bool result = linked && stillApproved() && renameat(temporary, "item", parent, name) == 0;
 	const int error = errno;
 	if (linked)
