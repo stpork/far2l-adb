@@ -38,6 +38,7 @@
 #include "farcolors.hpp"
 #include "AnsiEsc.hpp"
 #include "TestPath.h"
+#include <ScopeHelpers.h>
 #include "vtshell_translation.h"
 
 #define BRACKETED_PASTE_SEQ_START  "\x1b[200~"
@@ -165,7 +166,7 @@ class VTShell : VTOutputReader::IProcessor, VTInputReader::IProcessor, IVTShell
 
 	std::string _startup_marker, _start_marker, _exit_marker;
 	std::string _host_id;
-	unsigned int _exit_code;
+	int _exit_code{-1};
 	bool _may_notify{false};
 	std::atomic<bool> _allow_osc_clipset{false};
 	std::atomic<bool> _alternate_mode{false};
@@ -327,7 +328,7 @@ class VTShell : VTOutputReader::IProcessor, VTInputReader::IProcessor, IVTShell
 		}
 	}
 
-	bool InitTerminal()
+	bool InitTerminal(FDScope &startup_slave)
 	{
 		_ws = {};
 		int fd_term = posix_openpt( O_RDWR | O_NOCTTY ); //use -1 to verify pipes fallback functionality
@@ -338,10 +339,15 @@ class VTShell : VTOutputReader::IProcessor, VTInputReader::IProcessor, IVTShell
 			if (grantpt(fd_term)==0 && unlockpt(fd_term)==0) {
 				UpdateTerminalSize(fd_term);
 				const char *slavename = ptsname(fd_term);
-				if (slavename && *slavename)
-					_slavename = slavename;
-				else
+				if (slavename && *slavename) {
+					startup_slave = open(slavename, O_RDWR | O_NOCTTY | O_CLOEXEC);
+					if (startup_slave.Valid())
+						_slavename = slavename;
+					else
+						perror("VT: open slave for startup");
+				} else {
 					perror("VT: ptsname");
+				}
 			} else
 				perror("VT: grantpt/unlockpt");
 
@@ -389,9 +395,14 @@ class VTShell : VTOutputReader::IProcessor, VTInputReader::IProcessor, IVTShell
 			} else {
 				perror("InitTerminal: tcgetattr");
 			}
-			_fd_in = fd_term;
 			_fd_out = dup(fd_term);
+			if (_fd_out == -1) {
+				perror("VT: dup PTY master");
+				CheckedCloseFD(fd_term);
+				return false;
+			}
 			MakeFDCloexec(_fd_out);
+			_fd_in = fd_term;
 		}
 
 		return true;
@@ -399,7 +410,9 @@ class VTShell : VTOutputReader::IProcessor, VTInputReader::IProcessor, IVTShell
 
 	void Startup()
 	{
-		if (!InitTerminal())
+		// Linux may report EIO on the master until the leader opens the slave.
+		FDScope startup_slave;
+		if (!InitTerminal(startup_slave))
 			return;
 
 		int r = ExecLeaderProcess();
@@ -408,6 +421,8 @@ class VTShell : VTOutputReader::IProcessor, VTInputReader::IProcessor, IVTShell
 			return;
 		}
 
+		CheckedCloseFD(_pipes_fallback_in);
+		CheckedCloseFD(_pipes_fallback_out);
 		_leader_pid = r;
 		const auto when_started = GetProcessUptimeMSec();
 		clock_t when_printed_cmd = 0;
@@ -436,6 +451,8 @@ class VTShell : VTOutputReader::IProcessor, VTInputReader::IProcessor, IVTShell
 				break;
 			}
 			lock.WaitForWake(300);
+			if (_startup_marker.empty())
+				break;
 			if (!CheckLeaderAlive()) {
 				fprintf(stderr, "%s: leader terminated unexpectedly\n", __FUNCTION__);
 				break;
@@ -455,9 +472,9 @@ class VTShell : VTOutputReader::IProcessor, VTInputReader::IProcessor, IVTShell
 		} else {
 			fprintf(stderr, "%s: failed in %lu msec\n",
 				__FUNCTION__, (unsigned long)(GetProcessUptimeMSec() - when_started));
-			r = _leader_pid;
-			if (r != -1) {
-				kill(r, SIGKILL);
+			if (_leader_pid != -1) {
+				kill(_leader_pid, SIGKILL);
+				CheckLeaderAlive(true);
 			}
 			if (_output_disabled_console_handle) {
 				// let user see what it printed so far, and give hint on what is broken
@@ -1143,19 +1160,19 @@ class VTShell : VTOutputReader::IProcessor, VTInputReader::IProcessor, IVTShell
 			// due to being typed while previous command being executed in interactive shell
 			cmd_str+= "\x15";
 		}
-		// then send sourcing directive (dot) with space trailing to avoid adding it to history
-		cmd_str+= " . ";
+		// The leading space keeps the sourcing command out of shell history.
+		cmd_str+= ' ';
 		if (!_init_user_profile.empty()) {
-			_init_user_profile.insert(0, 1, '/');
-			_init_user_profile.insert(0, GetMyHome());
-			if (TestPath(_init_user_profile).Exists()) {
-				cmd_str+= '"';
-				cmd_str+= _init_user_profile;
-				cmd_str+= "\";. ";
+			std::string profile = GetMyHome();
+			profile+= '/' + _init_user_profile;
+			if (TestPath(profile).Exists()) {
+				QuoteCmdArg(profile);
+				cmd_str+= ". " + profile + "; ";
 			}
-			_init_user_profile.clear();
 		}
-		cmd_str+= EscapeCmdStr(_cce->ScriptFile());
+		std::string script = _cce->ScriptFile();
+		QuoteCmdArg(script);
+		cmd_str+= ". " + script;
 		cmd_str+= ';';
 		cmd_str+= VT_ComposeMarkerCommand(_exit_marker + "$FARVTRESULT");
 		cmd_str+= ";PS1=''\n"; // set PS1 to empty
@@ -1166,6 +1183,8 @@ class VTShell : VTOutputReader::IProcessor, VTInputReader::IProcessor, IVTShell
 			_vta.Write(error_str.c_str(), error_str.size());
 			return false;
 		}
+
+		_init_user_profile.clear();
 
 		// drain output into dummy console until start marker arrived
 		MakeConsoleDisabled(true);
@@ -1208,6 +1227,8 @@ class VTShell : VTOutputReader::IProcessor, VTInputReader::IProcessor, IVTShell
 		fprintf(stderr, "~VTShell this=%p\n", this);
 		StopIOReaders();
 		Shutdown();
+		CheckedCloseFD(_fd_in);
+		CheckedCloseFD(_fd_out);
 		CheckedCloseFD(_pipes_fallback_in);
 		CheckedCloseFD(_pipes_fallback_out);
 		if (_output_disabled_console_handle) {
@@ -1230,11 +1251,11 @@ class VTShell : VTOutputReader::IProcessor, VTInputReader::IProcessor, IVTShell
 	bool ExecuteCommand(const char *cmd, bool force_sudo, bool may_bgnd, bool may_notify)
 	{
 		ASSERT(!_console_handle);
+		_exit_code = -1;
 		_host_id.clear();
 		CheckLeaderAlive();
 		if (_leader_pid == -1) {
 			fprintf(stderr, "%s: no leader\n", __FUNCTION__);
-			_exit_code = -1;
 			return true;
 		}
 		_may_notify = may_notify;
@@ -1249,7 +1270,11 @@ class VTShell : VTOutputReader::IProcessor, VTInputReader::IProcessor, IVTShell
 		_exit_marker+= ':';
 		_vta.OnStart();
 		if (!ExecuteCommandBegin(cd, cmd, force_sudo)) {
-			_exit_code = -1;
+			_start_marker.clear();
+			_exit_marker.clear();
+			MakeConsoleDisabled(false);
+			_vta.OnStop();
+			return true;
 		}
 		return ExecuteCommandCommonTail(may_bgnd);
 	}
@@ -1348,11 +1373,16 @@ class VTShell : VTOutputReader::IProcessor, VTInputReader::IProcessor, IVTShell
 	bool CheckLeaderAlive(bool wait_exit = false)
 	{
 		if (_leader_pid != -1) {
-			//kill(_leader_pid, SIGKILL);
 			int status = 0;
-			if (waitpid(_leader_pid, &status, wait_exit ? 0 : WNOHANG) == _leader_pid) {
+			pid_t result;
+			do {
+				result = waitpid(_leader_pid, &status, wait_exit ? 0 : WNOHANG);
+			} while (result == -1 && errno == EINTR);
+			if (result == _leader_pid) {
 				_leader_pid = -1;
 				fprintf(stderr, "%s: exit status %d\n", __FUNCTION__, status);
+			} else if (result == -1 && errno == ECHILD) {
+				_leader_pid = -1;
 			}
 		}
 

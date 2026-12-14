@@ -183,35 +183,31 @@ void VT_ComposeCommandExec::Create(const char *cd, const char *cmd, bool need_su
 		s_shown_tip_exit = true;
 	}
 
-	std::string pwd_suffix;
-	const char *last_ch = cmd + strlen(cmd);
-	while (last_ch != cmd && (*last_ch == ' ' || *last_ch == '\t' || *last_ch == 0)) {
-		--last_ch;
-	}
+	std::string workdir = cd;
+	QuoteCmdArg(workdir);
+	std::string script = "cd " + workdir + " && ";
+	script+= *cmd ? cmd : ":";
+	if (VT_CommandNeedsTerminatingNewline(cmd))
+		script+= '\n';
+	script+= "FARVTRESULT=$?\n";
 
-	if (*last_ch != '&') { // don't update curdir in case of background command
-		pwd_suffix = StrPrintf("if [ $FARVTRESULT -eq 0 ]; then pwd >'%s'; fi\n", _pwd_file.c_str());
+	size_t command_end = strlen(cmd);
+	while (command_end && strchr(" \t\r\n", cmd[command_end - 1]))
+		--command_end;
+	if (!command_end || cmd[command_end - 1] != '&') {
+		std::string pwd_file = _pwd_file;
+		QuoteCmdArg(pwd_file);
+		script+= "if [ $FARVTRESULT -eq 0 ]; then pwd >" + pwd_file + "; fi\n";
 	}
 
 	content+= "FARVTRESULT=1\n";
 	if (need_sudo) {
-		content+= Opt.SudoEnabled ? "sudo -A " : "sudo ";
-		content+= StrPrintf("sh -c \"cd \\\"%s\\\" && %s", EscapeEscapes(EscapeCmdStr(cd)).c_str(), EscapeCmdStr(cmd).c_str());
+		script+= "exit $FARVTRESULT\n";
+		QuoteCmdArg(script);
+		content+= Opt.SudoEnabled ? "sudo -A sh -c " : "sudo sh -c ";
+		content+= script + "\nFARVTRESULT=$?\n";
 	} else {
-		content+= StrPrintf("cd \"%s\" && %s", EscapeCmdStr(cd).c_str(), cmd);
-	}
-
-	if (VT_CommandNeedsTerminatingNewline(cmd)) {
-		content+= '\n';
-	}
-	content+= "FARVTRESULT=$?\n";
-
-	if (need_sudo) {
-		content+= pwd_suffix;
-		content+= "exit $FARVTRESULT\"\n";
-		content+= "FARVTRESULT=$?\n"; // it will be echoed to caller from outside
-	} else {
-		content+= pwd_suffix;
+		content+= script;
 	}
 
 	static std::string vthook = InMyConfig("/vtcmd.sh");
