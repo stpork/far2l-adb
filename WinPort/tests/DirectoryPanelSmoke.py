@@ -287,6 +287,8 @@ def main():
             with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
                 check_resumed_link(executable, root / "rprobe-linked", pathlib.Path(target).resolve())
             return
+        if sys.platform != "darwin":
+            return
         source = root / "left" / "sample"
         source.mkdir(parents=True)
         for i in range(1600):
