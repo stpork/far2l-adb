@@ -344,6 +344,17 @@ namespace
 		Require(WINPORT(FindClose)(handle), "close watched directory scan");
 		Require(watch->Check() && watch->Reset(), "keep a change that occurred during the scan pending");
 
+#ifdef __linux__
+		const auto item = directory / "queued";
+		for (int index = 0; index != 1000; ++index) {
+			WriteFile(item);
+			fs::remove(item);
+		}
+		Require(watch->Check() && !watch->Reset(), "replace a watch with a queued event backlog");
+		watch.reset(IFSNotify_Create(directory.string(), false, FSNW_NAMES_AND_STATS));
+		Require(watch && !watch->Check(), "a replacement watch starts without stale events");
+#endif
+
 		fs::rename(directory, fixture.path / "old");
 		fs::create_directory(directory);
 		Require(!watch->Reset(), "reject the watch when the directory at that path was replaced");

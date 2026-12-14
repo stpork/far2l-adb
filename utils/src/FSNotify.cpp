@@ -45,10 +45,10 @@ class DirectoryWatch final : public IFSNotify
 			&& current.st_dev == _identity.st_dev && current.st_ino == _identity.st_ino;
 	}
 
-	void ReadChanges() const noexcept
+	bool ReadChanges() const noexcept
 	{
 		if (!_valid)
-			return;
+			return false;
 #ifdef __APPLE__
 		const struct timespec no_wait{};
 		struct kevent event{};
@@ -60,6 +60,7 @@ class DirectoryWatch final : public IFSNotify
 		} else if (count < 0 && errno != EINTR) {
 			_valid = false;
 		}
+		return count >= 0;
 #else
 		char buffer[4096];
 		// Bound work per poll even if another process continuously modifies the directory.
@@ -68,10 +69,10 @@ class DirectoryWatch final : public IFSNotify
 			if (bytes < 0 && errno == EINTR)
 				continue;
 			if (bytes < 0 && errno == EAGAIN)
-				return;
+				return true;
 			if (bytes <= 0) {
 				_valid = false;
-				return;
+				return false;
 			}
 			_changed = true;
 			for (ssize_t offset = 0; bytes - offset >= static_cast<ssize_t>(sizeof(inotify_event)); ) {
@@ -79,11 +80,12 @@ class DirectoryWatch final : public IFSNotify
 				memcpy(&event, buffer + offset, sizeof(event));
 				if (event.mask & (IN_IGNORED | IN_Q_OVERFLOW | IN_UNMOUNT | IN_DELETE_SELF | IN_MOVE_SELF)) {
 					_valid = false;
-					return;
+					return false;
 				}
 				offset += static_cast<ssize_t>(sizeof(event)) + event.len;
 			}
 		}
+		return false;
 #endif
 	}
 
@@ -141,8 +143,7 @@ public:
 
 	bool Reset() noexcept override
 	{
-		ReadChanges();
-		_valid = _valid && SameDirectory();
+		_valid = ReadChanges() && _valid && SameDirectory();
 		_changed = false;
 		return _valid;
 	}
