@@ -2925,6 +2925,11 @@ void FileList::SetSortMode0(int SortMode)
 {
 	FileList::SortMode = SortMode;
 
+#ifdef __APPLE__
+	if (SortMode == UNSORTED && MayHaveUnorderedEntries && PanelMode == NORMAL_PANEL)
+		Update(UPDATE_KEEP_SELECTION);
+	else
+#endif
 	if (!ListData.IsEmpty())
 		SortFileList(TRUE);
 
@@ -2934,6 +2939,11 @@ void FileList::SetSortMode0(int SortMode)
 void FileList::ChangeNumericSort(int Mode)
 {
 	Panel::ChangeNumericSort(Mode);
+#ifdef __APPLE__
+	if (NumericSort && MayHaveUnorderedEntries && PanelMode == NORMAL_PANEL)
+		Update(UPDATE_KEEP_SELECTION);
+	else
+#endif
 	SortFileList(TRUE);
 	Show();
 }
