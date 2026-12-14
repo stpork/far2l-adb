@@ -7,6 +7,11 @@
 int RenameNoReplace(const char *source, const char *destination);
 int RenameNoReplaceAt(int sourceDir, const char *source, int destinationDir, const char *destination);
 
+#if defined(__APPLE__) || defined(__linux__)
+struct stat;
+int ReplaceHardLinkNative(const char *source, const char *target, const struct stat &approved);
+#endif
+
 // Takes ownership of a local file descriptor, including on failure.
 HANDLE AdoptLocalFileDescriptor(int fd);
 

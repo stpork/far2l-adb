@@ -2449,26 +2449,6 @@ static void ProgressUpdate(ShellCopyProgressState &state, bool force,
 
 COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 {
-	FARString resolved;
-	if (const wchar_t *parent = LastParentComponent(Dest)) {
-		// Use one filesystem resolution for data, links, attributes and DIZ.
-		// Resolve through the last ".." without following the destination leaf.
-		const FARString prefix(Dest, parent + 2 - Dest);
-		char real[PATH_MAX + 1];
-		if (!sdc_realpath(prefix.GetMB().c_str(), real)) {
-			WINPORT(SetLastError)(errno);
-			Message(Flags.ErrorMessageFlags | MSG_ERRORTYPE, 1, Msg::Error, Msg::CopyCannotCreateFolder,
-					Dest, Msg::Ok);
-			return COPY_CANCEL;
-		}
-		resolved = real;
-		const wchar_t *rest = parent + 2;
-		if (resolved == WGOOD_SLASH && IsSlash(*rest))
-			++rest;
-		resolved+= rest;
-		Dest = resolved.CPtr();
-	}
-
 	ChangePriority ChPriority(ChangePriority::NORMAL);
 	// SaveScreen SaveScr;
 	DWORD DestAttr = INVALID_FILE_ATTRIBUTES;
@@ -2493,6 +2473,33 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 			return COPY_CANCEL;
 	} else {
 		ProgressState.CurCopiedSize = 0;
+	}
+
+	FARString resolved;
+	if (const wchar_t *parent = LastParentComponent(Dest)) {
+		// Use one filesystem resolution for data, links, attributes and DIZ.
+		// Resolve through the last ".." without following the destination leaf.
+		FARString prefix(Dest, parent + 2 - Dest);
+		char real[PATH_MAX + 1];
+		const char *actual = sdc_realpath(prefix.GetMB().c_str(), real);
+		if (!actual && errno == ENOENT) {
+			CreatePath(prefix);
+			actual = sdc_realpath(prefix.GetMB().c_str(), real);
+		}
+		if (!actual) {
+			WINPORT(SetLastError)(errno);
+			Message(Flags.ErrorMessageFlags | MSG_ERRORTYPE, 1, Msg::Error, Msg::CopyCannotCreateFolder,
+					Dest, Msg::Ok);
+			return COPY_CANCEL;
+		}
+		resolved = real;
+		const wchar_t *rest = parent + 2;
+		if (resolved == WGOOD_SLASH && IsSlash(*rest))
+			++rest;
+		resolved+= rest;
+		Dest = resolved.CPtr();
+		if (const auto renamed = TryRenameDirectory(Dest))
+			return *renamed;
 	}
 
 	// Создание структуры каталогов в месте назначения
@@ -3575,6 +3582,10 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 		}
 
 		ProgressState.TotalCopiedSize = SaveTotalSize;
+#if defined(__APPLE__) || defined(__linux__)
+		if (Flags.LINK && RPT == RP_HARDLINK)
+			return COPY_RETRY;
+#endif
 		int RetCode;
 		FARString strNewName;
 
@@ -3659,6 +3670,7 @@ int ShellCopy::DeleteAfterMove(const wchar_t *Name, DWORD Attr)
 	for (;;) {
 		if (!verify())
 			return COPY_CANCEL;
+		// POSIX cannot atomically verify a second pathname and unlink this one.
 		if ((Attr & FILE_ATTRIBUTE_DIRECTORY) ? apiRemoveDirectory(Name) : apiDeleteFile(Name))
 			break;
 		int MsgCode;
@@ -3888,6 +3900,7 @@ ShellFileTransfer::~ShellFileTransfer()
 
 			if (_AppendPos != -1) {
 				struct stat current{};
+			// A cancelled move retains the prefix so rollback cannot truncate another writer's data.
 				if (_WroteDestination && !_MoveResumeSource && sdc_fstat(_DestFile.Descriptor(), &current) == 0
 						&& current.st_size > _AppendPos && _DestFile.SetPointer(_AppendPos, nullptr, FILE_BEGIN))
 					_DestFile.SetEnd();
@@ -4211,16 +4224,19 @@ int ShellCopy::ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &Src
 	if (Flags.LINK) {
 		if (RPT == RP_HARDLINK) {
 #if defined(__APPLE__) || defined(__linux__)
-			if (!hardLinkTarget)
-				return MkHardLink(SrcName, strDestName) ? COPY_SUCCESS : COPY_FAILURE;
-#endif
+			const int linked = hardLinkTarget ? ReplaceHardLink(SrcName, strDestName, *hardLinkTarget)
+					: MkHardLink(SrcName, strDestName);
+			return linked ? COPY_SUCCESS : COPY_FAILURE;
+#else
+			(void)hardLinkTarget;
 			CopyDestination destination;
-			if (!destination.Prepare(Wide2MB(SrcName), strDestName.GetMB(), false, hardLinkTarget))
+			if (!destination.Prepare(Wide2MB(SrcName), strDestName.GetMB(), false))
 				return COPY_FAILURE;
 			const FARString path = destination.StagingPath().empty()
 				? strDestName : FARString(StrMB2Wide(destination.StagingPath()).c_str());
 			return MkHardLink(SrcName, path) && destination.Publish(strDestName.GetMB())
 				? COPY_SUCCESS : COPY_FAILURE;
+#endif
 		} else {
 			return (MkSymLink(SrcName, strDestName, RPT, true) ? COPY_SUCCESS : COPY_FAILURE);
 		}
@@ -4657,6 +4673,9 @@ int ShellCopy::AskOverwrite(const FAR_FIND_DATA_EX &SrcData, const wchar_t *SrcN
 		}
 
 		if (!SameName
+#if defined(__APPLE__) || defined(__linux__)
+				&& !(Flags.LINK && RPT == RP_HARDLINK)
+#endif
 				&& (DestAttr & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)))
 			apiMakeWritable(DestName);
 	}

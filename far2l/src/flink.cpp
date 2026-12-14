@@ -90,6 +90,13 @@ int WINAPI MkHardLink(const wchar_t *ExistingName, const wchar_t *NewName)
 	return 1;
 }
 
+#if defined(__APPLE__) || defined(__linux__)
+int ReplaceHardLink(const wchar_t *existingName, const wchar_t *newName, const struct stat &approved)
+{
+	return sdc_replace_hardlink(SymSubject(existingName).c_str(), SymName(existingName, newName).c_str(), &approved) == 0;
+}
+#endif
+
 int WINAPI
 MkSymLink(const wchar_t *ExistingName, const wchar_t *NewName, ReparsePointTypes LinkType, bool CanShowMsg)
 {

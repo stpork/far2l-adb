@@ -4,6 +4,14 @@
 #include <cstdio>
 #include <fcntl.h>
 
+#if defined(__APPLE__) || defined(__linux__)
+#include <string>
+#include <RandomString.h>
+#include <ScopeHelpers.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 int RenameNoReplace(const char *source, const char *destination)
 {
 #if defined(WINPORT_HAVE_RENAMEATX_NP) || defined(WINPORT_HAVE_RENAMEAT2)
@@ -27,3 +35,90 @@ int RenameNoReplaceAt(int sourceDir, const char *source, int destinationDir, con
 	errno = ENOSYS;
 	return -1;
 }
+
+#if defined(__APPLE__) || defined(__linux__)
+int ReplaceHardLinkNative(const char *source, const char *target, const struct stat &approved)
+{
+	const std::string destination(target);
+	const auto slash = destination.rfind('/');
+	const auto directory = slash == std::string::npos ? "." : destination.substr(0, slash + 1);
+	const char *name = destination.c_str() + (slash == std::string::npos ? 0 : slash + 1);
+#if defined(O_SEARCH)
+	constexpr int directoryAccess = O_SEARCH;
+#elif defined(O_PATH)
+	constexpr int directoryAccess = O_PATH;
+#else
+	constexpr int directoryAccess = O_RDONLY;
+#endif
+	const FDScope parent(open(directory.c_str(), directoryAccess | O_DIRECTORY | O_CLOEXEC));
+	if (!parent.Valid())
+		return -1;
+
+	struct stat parentStat{};
+	if (fstat(parent, &parentStat) != 0)
+		return -1;
+	if ((parentStat.st_mode & S_IWOTH) && !(parentStat.st_mode & S_ISVTX)) {
+		errno = EPERM;
+		return -1;
+	}
+
+	const auto stillApproved = [&] {
+		struct stat current{};
+		if (stat(directory.c_str(), &current) != 0)
+			return false;
+		if (current.st_dev != parentStat.st_dev || current.st_ino != parentStat.st_ino) {
+			errno = EEXIST;
+			return false;
+		}
+		if (fstatat(parent, name, &current, AT_SYMLINK_NOFOLLOW) != 0)
+			return false;
+		if (current.st_dev == approved.st_dev && current.st_ino == approved.st_ino
+				&& (current.st_mode & S_IFMT) == (approved.st_mode & S_IFMT))
+			return true;
+		errno = EEXIST;
+		return false;
+	};
+	if (!stillApproved())
+		return -1;
+
+	std::string staging = ".far2l-link-";
+	RandomStringAppend(staging, 16, 16, RNDF_LOCASE | RNDF_DIGITS);
+	if (mkdirat(parent, staging.c_str(), 0700) != 0)
+		return -1;
+
+	struct stat stageStat{};
+	if (fstatat(parent, staging.c_str(), &stageStat, AT_SYMLINK_NOFOLLOW) != 0)
+		return -1;
+	if (!S_ISDIR(stageStat.st_mode) || stageStat.st_uid != geteuid() || (stageStat.st_mode & 0077)) {
+		errno = EPERM;
+		return -1;
+	}
+
+	const auto sameStage = [&stageStat](const struct stat &current) {
+		return current.st_dev == stageStat.st_dev && current.st_ino == stageStat.st_ino;
+	};
+	const FDScope temporary(openat(parent, staging.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+	struct stat currentStage{};
+	bool ours = temporary.Valid() && fstat(temporary, &currentStage) == 0;
+	if (ours && !sameStage(currentStage)) {
+		errno = EBUSY;
+		ours = false;
+	}
+	// Match the platform's link() semantics for a symbolic-link source.
+#ifdef __APPLE__
+	constexpr int linkFlags = AT_SYMLINK_FOLLOW;
+#else
+	constexpr int linkFlags = 0;
+#endif
+	const bool linked = ours && linkat(AT_FDCWD, source, temporary, "item", linkFlags) == 0;
+	// POSIX rename cannot make the final identity check part of the commit.
+	const bool result = linked && stillApproved() && renameat(temporary, "item", parent, name) == 0;
+	const int error = errno;
+	if (linked)
+		unlinkat(temporary, "item", 0);
+	if (fstatat(parent, staging.c_str(), &currentStage, AT_SYMLINK_NOFOLLOW) == 0 && sameStage(currentStage))
+		unlinkat(parent, staging.c_str(), AT_REMOVEDIR);
+	errno = error;
+	return result ? 0 : -1;
+}
+#endif
