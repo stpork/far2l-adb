@@ -2674,6 +2674,16 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 
 static bool SameFileVersion(const struct stat &a, const struct stat &b);
 
+static bool SameNamedSource(const char *path, const struct stat &entry, const struct stat &contents)
+{
+	struct stat current{};
+	if (sdc_lstat(path, &current) != 0 || !SameFileVersion(entry, current))
+		return false;
+	if (S_ISLNK(current.st_mode) && sdc_stat(path, &current) != 0)
+		return false;
+	return SameFileVersion(contents, current);
+}
+
 int ShellCopy::DeleteAfterMove(const wchar_t *Name, DWORD Attr)
 {
 	const auto verified = std::exchange(ResumeBeforeDelete, std::nullopt);
@@ -2709,10 +2719,10 @@ int ShellCopy::DeleteAfterMove(const wchar_t *Name, DWORD Attr)
 	const auto verify = [&] {
 		if (!verified)
 			return true;
-		struct stat source{}, target{};
-		if (sdc_lstat(Wide2MB(Name).c_str(), &source) == 0
+		struct stat target{};
+		if (SameNamedSource(Wide2MB(Name).c_str(), verified->SourceEntry, verified->Source)
 				&& sdc_stat(verified->Destination.GetMB().c_str(), &target) == 0
-				&& SameFileVersion(source, verified->Source) && SameFileVersion(target, verified->Target))
+				&& SameFileVersion(target, verified->Target))
 			return true;
 		WINPORT(SetLastError)(EBUSY);
 		Message(Flags.ErrorMessageFlags | MSG_ERRORTYPE, 1, Msg::Error, Msg::CannotMove, Name, Msg::Ok);
@@ -2776,7 +2786,7 @@ static bool SameFileVersion(const struct stat &a, const struct stat &b)
 			&& a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
 }
 
-struct stat ShellFileTransfer::VerifyMoveResume(off_t length, bool compareData)
+struct stat ShellFileTransfer::VerifyMoveResume(off_t length)
 {
 	struct stat source{}, target{};
 	if (sdc_fstat(_SrcFile.Descriptor(), &source) != 0 || sdc_fstat(_DestFile.Descriptor(), &target) != 0)
@@ -2791,19 +2801,23 @@ struct stat ShellFileTransfer::VerifyMoveResume(off_t length, bool compareData)
 	if (_MoveResumeSource && !SameFileVersion(source, *_MoveResumeSource))
 		throw ErrnoSaver(EIO);
 
-	if (compareData) {
-		// Use a buffered reader even if the destination was opened for direct I/O.
-		File readerFile;
-		if (!readerFile.Open(_strDestName, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-					OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN))
+	if (source.st_size > 0) {
+		// Establish read access before appending, even if the prefix is empty.
+		// Retain the reader through permission and metadata updates.
+		if (!_ResumeTargetReader.Opened()
+				&& !_ResumeTargetReader.Open(_strDestName, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+						nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN))
 			throw ErrnoSaver();
 		struct stat reader{};
-		if (sdc_fstat(readerFile.Descriptor(), &reader) != 0)
+		if (sdc_fstat(_ResumeTargetReader.Descriptor(), &reader) != 0)
 			throw ErrnoSaver();
 		if (!SameFileVersion(target, reader))
 			throw ErrnoSaver(EIO);
+	}
 
-		if (!_SrcFile.SetPointer(0, nullptr, FILE_BEGIN))
+	if (length > 0) {
+		if (!_SrcFile.SetPointer(0, nullptr, FILE_BEGIN)
+				|| !_ResumeTargetReader.SetPointer(0, nullptr, FILE_BEGIN))
 			throw ErrnoSaver();
 
 		std::vector<char> target_bytes(std::min<int64_t>(length, COPY_PIECE_MINIMAL));
@@ -2815,7 +2829,7 @@ struct stat ShellFileTransfer::VerifyMoveResume(off_t length, bool compareData)
 			DWORD chunk = static_cast<DWORD>(std::min<int64_t>(left, target_bytes.size()));
 			DWORD src_read = 0, target_read = 0;
 			if (!_SrcFile.Read(_CopyBuffer.Ptr, chunk, &src_read)
-					|| !readerFile.Read(target_bytes.data(), chunk, &target_read))
+					|| !_ResumeTargetReader.Read(target_bytes.data(), chunk, &target_read))
 				throw ErrnoSaver();
 			if (src_read != chunk || target_read != chunk
 					|| std::memcmp(_CopyBuffer.Ptr, target_bytes.data(), chunk) != 0)
@@ -2830,7 +2844,8 @@ struct stat ShellFileTransfer::VerifyMoveResume(off_t length, bool compareData)
 			|| sdc_stat(_strDestName.GetMB().c_str(), &namedTarget) != 0)
 		throw ErrnoSaver();
 	if (!SameFileVersion(source, checkedSource) || !SameFileVersion(target, checkedTarget)
-			|| !SameFileVersion(checkedTarget, namedTarget))
+			|| !SameFileVersion(checkedTarget, namedTarget)
+			|| !SameNamedSource(Wide2MB(_SrcName).c_str(), _MoveResumeSourceEntry, checkedSource))
 		throw ErrnoSaver(EIO);
 
 	_MoveResumeSource = checkedSource;
@@ -2843,6 +2858,9 @@ ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA
 	:
 	_SrcName(SrcName), _strDestName(strDestName), _CopyBuffer(CopyBuffer), _Flags(Flags), _SrcData(SrcData)
 {
+	if (Resume && Flags.MOVE && sdc_lstat(Wide2MB(SrcName).c_str(), &_MoveResumeSourceEntry) != 0)
+		throw ErrnoSaver();
+
 	if (!(TakeSource && _SrcFile.AdoptLocalDescriptor(TakeSource()))
 			&& !_SrcFile.Open(SrcName, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
 				OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN))
@@ -2925,7 +2943,7 @@ ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA
 			throw ErSr;
 		}
 		if (verify_move_resume)
-			VerifyMoveResume(_AppendPos, _AppendPos != 0);
+			VerifyMoveResume(_AppendPos);
 	} else if (SrcData.nFileSize > (uint64_t)_CopyBuffer.Size && !_Flags.SPARSEFILES && !_Flags.USECOW) {
 		_DestFile.AllocationHint(SrcData.nFileSize);
 	}
@@ -3033,11 +3051,10 @@ std::optional<VerifiedMoveResume> ShellFileTransfer::Do(mode_t resumeMode)
 	if (_MoveResumeSource) {
 		if (resumeMode)
 			_DestFile.Chmod(resumeMode);
-		// There is no pre-existing prefix to verify for an empty, write-only target.
-		const auto target = VerifyMoveResume(_MoveResumeSource->st_size, _AppendPos != 0);
+		const auto target = VerifyMoveResume(_MoveResumeSource->st_size);
 		FARString destination;
 		ConvertNameToFull(_strDestName, destination);
-		verified = VerifiedMoveResume{std::move(destination), *_MoveResumeSource, target};
+		verified = VerifiedMoveResume{std::move(destination), _MoveResumeSourceEntry, *_MoveResumeSource, target};
 	}
 	_SrcFile.Close();
 

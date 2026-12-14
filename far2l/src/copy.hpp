@@ -118,7 +118,7 @@ public:
 struct VerifiedMoveResume
 {
 	FARString Destination;
-	struct stat Source, Target;
+	struct stat SourceEntry, Source, Target;
 };
 
 class ShellFileTransfer
@@ -133,9 +133,10 @@ class ShellFileTransfer
 	int64_t _AppendPos = -1;
 	DWORD _DstFlags    = 0;
 	DWORD _ModeToCreateWith = 0;
+	struct stat _MoveResumeSourceEntry{};
 	std::optional<struct stat> _MoveResumeSource;
 
-	File _SrcFile, _DestFile;
+	File _SrcFile, _DestFile, _ResumeTargetReader;
 	bool _LastWriteWasHole = false;
 	bool _SourceAtEnd = false;
 	bool _WroteDestination = false;
@@ -148,7 +149,7 @@ class ShellFileTransfer
 	std::unique_ptr<ShellCopyFileExtendedAttributes> _XAttrCopyPtr;
 
 	void Undo();
-	struct stat VerifyMoveResume(off_t length, bool compareData);
+	struct stat VerifyMoveResume(off_t length);
 	void RetryCancel(const wchar_t *Text, const wchar_t *Object);
 	DWORD PieceWrite(const void *Data, DWORD Size);
 	DWORD PieceWriteHole(DWORD Size);

@@ -178,14 +178,16 @@ def check_copy_through_parent(executable, root):
         terminal.close()
 
 
-def check_resumed_move(executable, root, target, replace):
+def check_resumed_move(executable, root, target, replace, write_only=False):
     source = root / "source"
     source.mkdir(parents=True)
     item, destination = source / "file.dat", target / "file.dat"
     original = b"matching prefix" + bytes(range(256)) * 300
     item.write_bytes(original)
     item.chmod(0o400)
-    destination.write_bytes(b"matching prefix")
+    destination.write_bytes(b"" if write_only else b"matching prefix")
+    if write_only:
+        destination.chmod(0o200)
     options = ("-set:Language.Main=English", "-set:System.HowCopySymlink=0", "-set:System.UseCOW=0",
                "-set:System.SudoEnabled=0", "-set:Confirmations.RO=1")
     terminal = Terminal(executable, root / "profile", source, target, None, options)
@@ -197,6 +199,14 @@ def check_resumed_move(executable, root, target, replace):
         terminal.send(b"\r")
         row, column = wait_position(terminal, b"esume")
         click(terminal, column, row)
+        if write_only:
+            terminal.wait_for(b"Cannot move")
+            terminal.send(b"\x1b")
+            terminal.wait_panel_refresh(source, previous_reads)
+            if item.read_bytes() != original or destination.stat().st_size != 0:
+                raise RuntimeError("F6 changed files when it could not verify a write-only destination")
+            print("F6 left both files intact when the empty destination could not be verified")
+            return
         terminal.wait_for(b"Do you wish to delete it?")
         if replace is not None:
             replaced = item if replace == "source" else destination
@@ -225,6 +235,33 @@ def check_resumed_move(executable, root, target, replace):
         terminal.close()
 
 
+def check_resumed_link(executable, root, target):
+    source = root / "source"
+    source.mkdir(parents=True)
+    item, destination = source / "file.dat", target / "file.dat"
+    referent = root / "content.dat"
+    original = b"matching prefix" + bytes(range(256)) * 300
+    referent.write_bytes(original)
+    item.symlink_to(referent)
+    destination.write_bytes(b"matching prefix")
+    options = ("-set:Language.Main=English", "-set:System.HowCopySymlink=2", "-set:System.UseCOW=0")
+    terminal = Terminal(executable, root / "profile", source, target, None, options)
+    try:
+        terminal.select_first()
+        terminal.send(b"\x1b[17~")
+        terminal.wait_for(b"Rename/Move")
+        previous_reads = terminal.panel_reads(source)
+        terminal.send(b"\r")
+        row, column = wait_position(terminal, b"esume")
+        click(terminal, column, row)
+        terminal.wait_panel_refresh(source, previous_reads)
+        if item.is_symlink() or destination.read_bytes() != original or referent.read_bytes() != original:
+            raise RuntimeError("F6 did not remove only the link after resuming its contents")
+        print("F6 resumed a copied symlink's contents and removed only the original link")
+    finally:
+        terminal.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("far2l", type=pathlib.Path)
@@ -243,6 +280,12 @@ def main():
             for index, replace in enumerate((None, "source", "destination")):
                 with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
                     check_resumed_move(executable, root / f"rprobe-{index}", pathlib.Path(target).resolve(), replace)
+            if sys.platform.startswith("linux"):
+                with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
+                    check_resumed_move(executable, root / "rprobe-write-only", pathlib.Path(target).resolve(),
+                                       None, write_only=True)
+            with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
+                check_resumed_link(executable, root / "rprobe-linked", pathlib.Path(target).resolve())
             return
         source = root / "left" / "sample"
         source.mkdir(parents=True)
