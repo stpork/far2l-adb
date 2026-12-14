@@ -147,7 +147,7 @@ def check_move_through_parent(executable, root):
         terminal.close()
 
 
-def check_copy_through_parent(executable, root):
+def check_copy_through_parent(executable, root, missing=False):
     source = root / "source"
     item = source / "workload"
     item.mkdir(parents=True)
@@ -157,8 +157,12 @@ def check_copy_through_parent(executable, root):
     (left_parent / "out").mkdir(parents=True)
     (actual_parent / "out").mkdir(parents=True)
     (actual_parent / "child").mkdir()
-    (left_parent / "link").symlink_to(actual_parent / "child", target_is_directory=True)
-    destination = left_parent / "link" / ".." / "out"
+    if missing:
+        (left_parent / "link").symlink_to(actual_parent, target_is_directory=True)
+        destination = left_parent / "link" / "missing" / ".." / "out"
+    else:
+        (left_parent / "link").symlink_to(actual_parent / "child", target_is_directory=True)
+        destination = left_parent / "link" / ".." / "out"
     options = ("-set:Language.Main=English", "-set:System.HowCopySymlink=0")
     terminal = Terminal(executable, root / "profile", source, left_parent, None, options)
     try:
@@ -173,6 +177,8 @@ def check_copy_through_parent(executable, root):
             raise RuntimeError("F5 split the result between the lexical and filesystem parents")
         if os.readlink(copied / "relative-link") != "child":
             raise RuntimeError("F5 changed the copied relative symlink")
+        if missing and not (actual_parent / "missing").is_dir():
+            raise RuntimeError("F5 did not create the missing component before resolving ..")
         print("F5 used the same filesystem parent for both data and an as-is symlink")
     finally:
         terminal.close()
@@ -274,6 +280,7 @@ def main():
         check_copy_preflight(executable, root / "preflight")
         check_move_through_parent(executable, root / "parent-move")
         check_copy_through_parent(executable, root / "parent-copy")
+        check_copy_through_parent(executable, root / "parent-copy-missing", missing=True)
         if args.move_target:
             with tempfile.TemporaryDirectory(prefix="far2l-move-", dir=args.move_target) as target:
                 check_move(executable, root, pathlib.Path(target).resolve())

@@ -24,6 +24,7 @@
 #include "sudo_private.h"
 #include "sudo.h"
 #include "sudo_client_api.hpp"
+#include "NativeFileOperations.hpp"
 
 #if !defined(__APPLE__) and !defined(__FreeBSD__) && !defined(__NetBSD__) && !defined(__OpenBSD__) && !defined(__DragonFly__) && !defined(__CYGWIN__) && !defined(__HAIKU__)
 # include <sys/ioctl.h>
@@ -675,6 +676,33 @@ extern "C" __attribute__ ((visibility("default"))) int sdc_link(const char *path
 	ClientReconstructCurDir crcd(path2);
 	return common_two_paths(SUDO_CMD_LINK, &link, path1, path2, true);
 }
+
+#if defined(__APPLE__) || defined(__linux__)
+extern "C" __attribute__ ((visibility("default"))) int sdc_replace_hardlink(
+	const char *source, const char *destination, const struct stat *approved)
+{
+	ClientReconstructCurDir crcd(destination);
+	const int result = ReplaceHardLinkNative(source, destination, *approved);
+	if (result == 0 || !IsAccessDeniedErrno() || !TouchClientConnection(true))
+		return result;
+	try {
+		ClientTransaction ct(SUDO_CMD_REPLACE_HARDLINK);
+		ct.SendStr(source);
+		ct.SendStr(destination);
+		ct.SendPOD(approved->st_dev);
+		ct.SendPOD(approved->st_ino);
+		ct.SendPOD(approved->st_mode);
+		const int remote = ct.RecvInt();
+		if (remote != 0)
+			ct.RecvErrno();
+		return remote;
+	} catch (const std::exception &error) {
+		fprintf(stderr, "sudo_client: hardlink replacement: %s\n", error.what());
+		errno = EIO;
+		return -1;
+	}
+}
+#endif
 
 extern "C" __attribute__ ((visibility("default"))) char *sdc_realpath(const char *path, char *resolved_path)
 {

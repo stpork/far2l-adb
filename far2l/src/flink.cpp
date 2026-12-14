@@ -33,12 +33,6 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "headers.hpp"
 
-#if defined(__APPLE__) || defined(__linux__)
-#include <RandomString.h>
-#include <ScopeHelpers.h>
-#include <fcntl.h>
-#endif
-
 #include "copy.hpp"
 #include "flink.hpp"
 #include "cddrv.hpp"
@@ -99,75 +93,7 @@ int WINAPI MkHardLink(const wchar_t *ExistingName, const wchar_t *NewName)
 #if defined(__APPLE__) || defined(__linux__)
 int ReplaceHardLink(const wchar_t *existingName, const wchar_t *newName, const struct stat &approved)
 {
-	const std::string source = SymSubject(existingName);
-	const std::string destination = SymName(existingName, newName);
-	const auto slash = destination.rfind(GOOD_SLASH);
-	const auto directory = slash == std::string::npos ? "." : destination.substr(0, slash + 1);
-	const char *name = destination.c_str() + (slash == std::string::npos ? 0 : slash + 1);
-	const FDScope parent(open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
-	if (!parent.Valid())
-		return 0;
-
-	struct stat parentStat{};
-	if (fstat(parent, &parentStat) != 0)
-		return 0;
-	if ((parentStat.st_uid != 0 && parentStat.st_uid != geteuid())
-			|| ((parentStat.st_mode & S_IWOTH) && !(parentStat.st_mode & S_ISVTX))) {
-		errno = EPERM;
-		return 0;
-	}
-
-	const auto stillApproved = [&] {
-		struct stat current{};
-		if (fstatat(parent, name, &current, AT_SYMLINK_NOFOLLOW) != 0)
-			return false;
-		if (current.st_dev == approved.st_dev && current.st_ino == approved.st_ino
-				&& (current.st_mode & S_IFMT) == (approved.st_mode & S_IFMT))
-			return true;
-		errno = EEXIST;
-		return false;
-	};
-	if (!stillApproved())
-		return 0;
-
-	std::string staging = ".far2l-link-";
-	RandomStringAppend(staging, 16, 16, RNDF_LOCASE | RNDF_DIGITS);
-	if (mkdirat(parent, staging.c_str(), 0700) != 0)
-		return 0;
-
-	struct stat stageStat{};
-	if (fstatat(parent, staging.c_str(), &stageStat, AT_SYMLINK_NOFOLLOW) != 0)
-		return 0;
-	if (!S_ISDIR(stageStat.st_mode) || stageStat.st_uid != geteuid() || (stageStat.st_mode & 0077)) {
-		errno = EPERM;
-		return 0;
-	}
-
-	const auto sameStage = [&stageStat](const struct stat &current) {
-		return current.st_dev == stageStat.st_dev && current.st_ino == stageStat.st_ino;
-	};
-	const FDScope temporary(openat(parent, staging.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-	struct stat currentStage{};
-	bool ours = temporary.Valid() && fstat(temporary, &currentStage) == 0;
-	if (ours && !sameStage(currentStage)) {
-		errno = EBUSY;
-		ours = false;
-	}
-	// Match the platform's link() semantics for a symbolic-link source.
-#ifdef __APPLE__
-	constexpr int linkFlags = AT_SYMLINK_FOLLOW;
-#else
-	constexpr int linkFlags = 0;
-#endif
-	const bool linked = ours && linkat(AT_FDCWD, source.c_str(), temporary, "item", linkFlags) == 0;
-	const bool result = linked && stillApproved() && renameat(temporary, "item", parent, name) == 0;
-	const int error = errno;
-	if (linked)
-		unlinkat(temporary, "item", 0);
-	if (fstatat(parent, staging.c_str(), &currentStage, AT_SYMLINK_NOFOLLOW) == 0 && sameStage(currentStage))
-		unlinkat(parent, staging.c_str(), AT_REMOVEDIR);
-	errno = error;
-	return result;
+	return sdc_replace_hardlink(SymSubject(existingName).c_str(), SymName(existingName, newName).c_str(), &approved) == 0;
 }
 #endif
 
