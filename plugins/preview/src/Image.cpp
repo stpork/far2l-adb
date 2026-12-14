@@ -345,7 +345,7 @@ void Image::RotateArbitrary(Image &dst, double angle_degrees, bool high_quality,
 	auto rotate_y_range = [&](int y_begin, int y_end) {
 		for (int y = y_begin; y < y_end; ++y) {
 			int64_t fy_rel = (int64_t)y * fixed_one - f_ncy;
-			
+
 			// Pre-calculate terms that only depend on y
 			int64_t base_sx = - (fy_rel * f_sin_a >> 16) + f_cx;
 			int64_t base_sy = (fy_rel * f_cos_a >> 16) + f_cy;
