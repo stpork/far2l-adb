@@ -42,6 +42,7 @@ struct ShellFileTransfer {
     DWORD _DstFlags=0;
     bool _LastWriteWasHole=false;
     bool _SourceAtEnd=false;
+    bool _WroteDestination=false;
     const wchar_t *_SrcName=L"src",*_strDestName=L"dst";
     void RetryCancel(const wchar_t*,const wchar_t*) {throw ErrnoSaver();}
     DWORD SkipSourceHole() {return 0;}

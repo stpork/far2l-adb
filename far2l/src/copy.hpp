@@ -160,6 +160,7 @@ class ShellFileTransfer
 	File _SrcFile, _DestFile;
 	bool _LastWriteWasHole = false;
 	bool _SourceAtEnd = false;
+	bool _WroteDestination = false;
 	bool _TrySparseSeek = true;
 	uint64_t _SparseProbeAfter = 0;
 	bool _Done             = false;

@@ -712,7 +712,7 @@ bool apiPathIsFile(LPCWSTR lpPathName)
 	return sdc_stat(Wide2MB(lpPathName).c_str(), &s) == 0 && S_ISREG(s.st_mode);
 }
 
-IUnmakeWritablePtr apiMakeWritable(LPCWSTR lpFileName)
+IUnmakeWritablePtr apiMakeWritable(LPCWSTR lpFileName, bool parentOnly)
 {
 	FARString strFullName;
 	ConvertNameToFull(lpFileName, strFullName);
@@ -767,7 +767,7 @@ IUnmakeWritablePtr apiMakeWritable(LPCWSTR lpFileName)
 		}
 	}
 
-	if (stat(um->target.c_str(), &s) == 0 && (s.st_mode & S_IWUSR) != S_IWUSR) {
+	if (!parentOnly && stat(um->target.c_str(), &s) == 0 && (s.st_mode & S_IWUSR) != S_IWUSR) {
 		if (chmod(um->target.c_str(), s.st_mode | S_IWUSR) == 0) {
 			um->target_mode = s.st_mode;
 		}
@@ -783,7 +783,7 @@ IUnmakeWritablePtr apiMakeWritable(LPCWSTR lpFileName)
 		}
 	}
 
-	if ((s.st_mode & S_IFMT) == S_IFREG		// calling sdc_fs_flags_get on special files useless and may stuck
+	if (!parentOnly && S_ISREG(s.st_mode)	// calling sdc_fs_flags_get on special files useless and may stuck
 			&& sdc_fs_flags_get(um->target.c_str(), &um->target_flags) != -1
 			&& FS_FLAGS_CONTAIN_IMMUTABLE(um->target_flags)) {
 		if (sdc_fs_flags_set(um->target.c_str(), FS_FLAGS_WITHOUT_IMMUTABLE(um->target_flags)) != -1) {

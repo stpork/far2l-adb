@@ -62,6 +62,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <RandomString.h>
 #include <errno.h>
+#include <optional>
 
 enum DeletionResult
 {
@@ -76,7 +77,7 @@ static void ShellDeleteMsg(const wchar_t *Name, bool Wipe, int Percent);
 static DeletionResult ShellRemoveFile(const wchar_t *Name, bool Wipe, int Opt_DeleteToRecycleBin,
 		bool absoluteLeaf = false);
 static DeletionResult ERemoveDirectory(const wchar_t *Name, bool Wipe);
-static DeletionResult RemoveToRecycleBin(const wchar_t *Name);
+static DeletionResult RemoveToRecycleBin(const wchar_t *Name, std::optional<struct stat> *approved = nullptr);
 static bool WipeFile(const wchar_t *Name);
 static bool WipeDirectory(const wchar_t *Name);
 static void PR_ShellDeleteMsg();
@@ -87,7 +88,7 @@ ULONG ProcessedItems;
 
 struct AskDeleteReadOnly
 {
-	AskDeleteReadOnly(const wchar_t *Name, bool Wipe);
+	AskDeleteReadOnly(const wchar_t *Name, bool Wipe, bool parentOnly = false);
 
 	~AskDeleteReadOnly()
 	{
@@ -170,8 +171,16 @@ static DeletionResult ShellConfirmDirectoryDeletion(const FARString &strFullName
 	return DELETE_YES;
 }
 
+static bool SameDeleteObject(const std::string &path, const struct stat &original)
+{
+	struct stat current{};
+	return sdc_lstat(path.c_str(), &current) == 0 && current.st_dev == original.st_dev
+			&& current.st_ino == original.st_ino && (current.st_mode & S_IFMT) == (original.st_mode & S_IFMT);
+}
+
 static DeletionResult ShellDeleteDirectory(int ItemsCount, bool UpdateDiz, Panel *SrcPanel,
-		FARString strSelName, DWORD FileAttr, bool Wipe, int Opt_DeleteToRecycleBin)
+		FARString strSelName, DWORD FileAttr, bool Wipe, int Opt_DeleteToRecycleBin,
+		std::optional<struct stat> &approved)
 {
 	// для symlink`а не нужно подтверждение
 	DeletionResult DR;
@@ -189,6 +198,11 @@ static DeletionResult ShellDeleteDirectory(int ItemsCount, bool UpdateDiz, Panel
 		ShellDeleteMsgState SDMS;
 		ScanTree ScTree(TRUE, TRUE, FALSE);
 		FARString strSelFullName = PanelItemFullName(SrcPanel, strSelName);
+		if (approved && !SameDeleteObject(strSelFullName.GetMB(), *approved)) {
+			WINPORT(SetLastError)(EBUSY);
+			Message(MSG_WARNING | MSG_ERRORTYPE, 1, Msg::Error, Msg::CannotDeleteFolder, strSelFullName, Msg::Ok);
+			return DELETE_CANCEL;
+		}
 
 		const bool direct = !Wipe && IsLocalPath(strSelFullName);
 		const DWORD scanFlags = direct ? FSCANTREE_REGULAR_NAMES | FSCANTREE_STOP_ON_ERROR : 0;
@@ -241,7 +255,7 @@ static DeletionResult ShellDeleteDirectory(int ItemsCount, bool UpdateDiz, Panel
 	if (DirSymLink || !Opt_DeleteToRecycleBin || Wipe)
 		return ERemoveDirectory(strSelName, Wipe);
 
-	DR = RemoveToRecycleBin(strSelName);
+	DR = RemoveToRecycleBin(strSelName, &approved);
 	if (DR != DELETE_NO_RECYCLE_BIN)
 		++ProcessedItems;
 	return DR;
@@ -452,8 +466,9 @@ void ShellDelete(Panel *SrcPanel, bool Wipe)
 			if (!NeedSetUpADir)
 				NeedSetUpADir = CheckUpdateAnotherPanel(SrcPanel, strSelName);
 
+			std::optional<struct stat> approved;
 			DR = ShellDeleteDirectory(ItemsCount, UpdateDiz, SrcPanel, strSelName, FileAttr, Wipe,
-					Opt_DeleteToRecycleBin);
+					Opt_DeleteToRecycleBin, approved);
 			if (DR == DELETE_NO_RECYCLE_BIN) {
 				if (ItemsCount && !(FileAttr & FILE_ATTRIBUTE_REPARSE_POINT)) {
 					if (!SDMS.Update(strSelName, Wipe))
@@ -463,7 +478,7 @@ void ShellDelete(Panel *SrcPanel, bool Wipe)
 						break;
 					ItemsCount+= di.DeviceCount + di.FileCount + di.DirCount;
 				}
-				DR = ShellDeleteDirectory(ItemsCount, UpdateDiz, SrcPanel, strSelName, FileAttr, Wipe, FALSE);
+				DR = ShellDeleteDirectory(ItemsCount, UpdateDiz, SrcPanel, strSelName, FileAttr, Wipe, FALSE, approved);
 			}
 		} else {
 			DR = ShellRemoveFile(strSelName, Wipe, Opt_DeleteToRecycleBin);
@@ -529,12 +544,12 @@ void ShellDeleteMsg(const wchar_t *Name, bool Wipe, int Percent)
 	PreRedraw.SetParam(preRedrawItem.Param);
 }
 
-AskDeleteReadOnly::AskDeleteReadOnly(const wchar_t *Name, bool Wipe)
+AskDeleteReadOnly::AskDeleteReadOnly(const wchar_t *Name, bool Wipe, bool parentOnly)
 	:
 	_r(DELETE_YES)
 {
 	int MsgCode;
-	_ump = apiMakeWritable(Name);
+	_ump = apiMakeWritable(Name, parentOnly);
 
 	if (!_ump)		//(Attr & FILE_ATTRIBUTE_READONLY))
 		return;		//(DELETE_YES);
@@ -657,12 +672,12 @@ static DeletionResult ShellRemoveFile(const wchar_t *Name, bool Wipe, int Opt_De
 				if ((absoluteLeaf ? unlink : remove)(mbFullName.c_str()) == 0 || errno == ENOENT) {
 					break;
 				}
-				// A stale leaf must never make a directory or a link target
-				// writable while recovering from a failed unlink.
+				// A stale leaf must never make a directory writable. A symlink
+				// needs only the containing directory's permission to unlink it.
 				struct stat st{};
-				if (!absoluteLeaf || (sdc_lstat(mbFullName.c_str(), &st) == 0
-						&& !S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode))) {
-					AskDeleteRO.reset(new AskDeleteReadOnly(strFullName, Wipe));
+				const bool known = sdc_lstat(mbFullName.c_str(), &st) == 0;
+				if (!absoluteLeaf || (known && !S_ISDIR(st.st_mode))) {
+					AskDeleteRO.reset(new AskDeleteReadOnly(strFullName, Wipe, known && S_ISLNK(st.st_mode)));
 					if (AskDeleteRO->Choice() != DELETE_YES)
 						return AskDeleteRO->Choice();
 				}
@@ -715,7 +730,13 @@ DeletionResult ERemoveDirectory(const wchar_t *Name, bool Wipe)
 				break;
 		} else {
 			if (is_symlink) {
-				if (sdc_unlink(Wide2MB(Name).c_str()) == 0)		// if (apiDeleteFile(Name))
+				const std::string path = Wide2MB(Name);
+				if (unlink(path.c_str()) == 0 || errno == ENOENT)
+					break;
+				AskDeleteReadOnly recovery(Name, Wipe, true);
+				if (recovery.Choice() != DELETE_YES)
+					return recovery.Choice();
+				if (sdc_unlink(path.c_str()) == 0 || errno == ENOENT)
 					break;
 			}
 			if (apiRemoveDirectory(Name))
@@ -750,7 +771,7 @@ DeletionResult ERemoveDirectory(const wchar_t *Name, bool Wipe)
 	return DELETE_SUCCESS;
 }
 
-static DeletionResult RemoveToRecycleBin(const wchar_t *Name)
+static DeletionResult RemoveToRecycleBin(const wchar_t *Name, std::optional<struct stat> *approved)
 {
 	FARString err_file;
 	FarMkTempEx(err_file, L"trash");
@@ -778,10 +799,7 @@ static DeletionResult RemoveToRecycleBin(const wchar_t *Name)
 	cmd+= err_file_arg;
 
 	auto sameObject = [&] {
-		struct stat current{};
-		return identified && sdc_lstat(path.c_str(), &current) == 0
-				&& current.st_dev == original.st_dev && current.st_ino == original.st_ino
-				&& (current.st_mode & S_IFMT) == (original.st_mode & S_IFMT);
+		return identified && SameDeleteObject(path, original);
 	};
 
 	auto changed = [&] {
@@ -824,7 +842,11 @@ static DeletionResult RemoveToRecycleBin(const wchar_t *Name)
 			case 2:
 				return DELETE_SKIP;
 			case 1:
-				return sameObject() ? DELETE_NO_RECYCLE_BIN : changed();
+				if (!sameObject())
+					return changed();
+				if (approved)
+					*approved = original;
+				return DELETE_NO_RECYCLE_BIN;
 		}
 		if (!sameObject())
 			return changed();

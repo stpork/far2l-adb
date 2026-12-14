@@ -1112,6 +1112,15 @@ ShellCopyBuffer::~ShellCopyBuffer()
 	delete[] Buffer;
 }
 
+static bool HasParentComponent(const wchar_t *path)
+{
+	for (const wchar_t *part = path; (part = wcsstr(part, L"..")) != nullptr; part+= 2) {
+		if ((part == path || IsSlash(part[-1])) && (!part[2] || IsSlash(part[2])))
+			return true;
+	}
+	return false;
+}
+
 ShellCopy::ShellCopy()
 	:
 	RPT(RP_EXACTCOPY)
@@ -1784,7 +1793,16 @@ void ShellCopy::Start(const std::shared_ptr<ShellCopy> &self, Panel *SrcPanel,
 				break;
 			if (Background) {
 				FARString fullDestination;
-				ConvertNameToFull(destination, fullDestination);
+				if (HasParentComponent(destination)) {
+					// Resolve parent components in the filesystem after any symlinks.
+					if (*destination != GOOD_SLASH) {
+						apiGetCurrentDirectory(fullDestination);
+						AddEndSlash(fullDestination);
+					}
+					fullDestination+= destination;
+				} else {
+					ConvertNameToFull(destination, fullDestination);
+				}
 				// A trailing slash requests moving/copying into a directory.
 				// Full-path normalization removes it, so preserve that intent.
 				const size_t destinationLength = StrLength(destination);
@@ -2347,7 +2365,7 @@ std::optional<COPY_CODES> ShellCopy::TryRenameDirectory(const wchar_t *destinati
 	if (!Flags.MOVE || Flags.LINK || RPT != RP_EXACTCOPY || UseFilter || UpdateDiz
 			|| Flags.SYMLINK != COPY_SYMLINK_ASIS || Flags.ONLYNEWERFILES || (OvrMode != -1 && OvrMode != 1)
 			|| ProgressState.CountTarget != 1 || SrcPanelMode != NORMAL_PANEL || DestPanelMode != NORMAL_PANEL
-			|| wcspbrk(destination, L"*?"))
+			|| wcspbrk(destination, L"*?") || HasParentComponent(destination))
 		return {};
 
 	FARString selected;
@@ -2533,7 +2551,7 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 	auto flushSmallCopies = [&] {
 		if (pending.empty())
 			return true;
-		const bool staged = batch.Stage(batchDirectory.GetMB(), jobs, cancelled);
+		bool staged = batch.Stage(batchDirectory.GetMB(), jobs, cancelled);
 		bool success = true;
 		for (size_t i = 0; i < pending.size(); ++i) {
 			const auto &item = pending[i];
@@ -2555,8 +2573,15 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 
 			FARString destination = Dest;
 			std::function<int()> takeSource;
-			if (staged)
-				takeSource = [&batch, i] { return batch.TakeSource(i); };
+			if (staged) {
+				if (batch.KeepsSourcesOpen())
+					takeSource = [&batch, i] { return batch.TakeSource(i); };
+				else {
+					// Release unpublished blocks and descriptors before serial recovery.
+					batch.Clear();
+					staged = false;
+				}
+			}
 			const auto code = ShellCopyOneFile(item.Source, item.Data, destination, item.KeepPathPos, 0, takeSource);
 			if (code == COPY_CANCEL) {
 				success = false;
@@ -2596,6 +2621,10 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 		const char *slash = strrchr(destinationBytes.c_str(), '/');
 		const char *name = slash ? slash + 1 : destinationBytes.c_str();
 		if (!*name)
+			return COPY_FAILURE;
+		// Resolve known conflicts in operation order before staging later files.
+		struct stat existing{};
+		if (lstat(destinationBytes.c_str(), &existing) == 0 || errno != ENOENT)
 			return COPY_FAILURE;
 		if ((batchDirectory != directory || jobs.size() == SmallFileCopy::BatchLimit) && !flushSmallCopies())
 			return COPY_CANCEL;
@@ -3781,7 +3810,10 @@ ShellFileTransfer::~ShellFileTransfer()
 			_ProgressState.CurCopiedSize = 0;	// Сбросить текущий прогресс
 
 			if (_AppendPos != -1) {
-				if (_DestFile.SetPointer(_AppendPos, nullptr, FILE_BEGIN)) _DestFile.SetEnd();
+				struct stat current{};
+				if (_WroteDestination && sdc_fstat(_DestFile.Descriptor(), &current) == 0
+						&& current.st_size > _AppendPos && _DestFile.SetPointer(_AppendPos, nullptr, FILE_BEGIN))
+					_DestFile.SetEnd();
 			}
 			_DestFile.Close();
 
@@ -3840,6 +3872,7 @@ void ShellFileTransfer::Do()
 		while (!_DestFile.SetEnd()) {
 			RetryCancel(Msg::CopyWriteError, _strDestName);
 		}
+		_WroteDestination = true;
 	}
 
 	if (_MoveResumeSource) {
@@ -3977,8 +4010,10 @@ DWORD ShellFileTransfer::PieceCopy()
 			ssize_t sz = copy_file_range(_SrcFile.Descriptor(), nullptr, _DestFile.Descriptor(), nullptr,
 					_CopyBuffer.Size, 0);
 
-			if (sz > 0)
+			if (sz > 0) {
+				_WroteDestination = true;
 				return (DWORD)sz;
+			}
 
 			if (sz == 0 || errno == EXDEV || errno == EOPNOTSUPP || errno == ENOSYS) {
 				_UseCOW = false;
@@ -4065,6 +4100,7 @@ DWORD ShellFileTransfer::PieceWrite(const void *Data, DWORD Size)
 		RetryCancel(Msg::CopyWriteError, _strDestName);
 	}
 	_LastWriteWasHole = false;
+	_WroteDestination |= BytesWritten != 0;
 	return BytesWritten;
 }
 

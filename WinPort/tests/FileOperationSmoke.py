@@ -106,6 +106,53 @@ def check_time(executable, root, source, target):
     print("Ctrl+A changed only the requested timestamp")
 
 
+def check_blank_times(executable, root, source, target):
+    item = source / "file"
+    item.touch()
+    access, modified = 1_702_000_000_123_456_700, 1_702_100_000_234_567_800
+    os.utime(item, ns=(access, modified))
+    with panel(executable, root, source, target) as terminal:
+        terminal.send(b"\x01")
+        row, column = wait_position(terminal, b"lank")
+        click(terminal, column, row)
+        terminal.send(b"\r")
+        terminal.wait_for(os.fsencode(source) + b"}")
+    result = item.stat()
+    if (result.st_atime_ns, result.st_mtime_ns) != (access, modified):
+        raise RuntimeError("blank timestamp fields changed the existing times")
+    print("Ctrl+A left sub-millisecond timestamps intact with blank fields")
+
+
+def check_delete_links(executable, root, source, target):
+    folder = source / "workload"
+    folder.mkdir()
+    file_target = target / "file"
+    file_target.write_text("payload")
+    file_target.chmod(0o400)
+    directory_target = target / "directory"
+    directory_target.mkdir(mode=0o500)
+    (folder / "file-link").symlink_to(file_target)
+    (folder / "directory-link").symlink_to(directory_target, target_is_directory=True)
+    folder.chmod(0o555)
+    options = ("-set:System.DeleteToRecycleBin=0", "-set:System.SudoEnabled=0",
+               "-set:Confirmations.Delete=0", "-set:Confirmations.DeleteFolder=0", "-set:Confirmations.RO=0")
+    try:
+        with panel(executable, root, source, target, options) as terminal:
+            previous_reads = terminal.panel_reads(source)
+            terminal.send(b"\x1b[19~")
+            terminal.wait_panel_refresh(source, previous_reads)
+        if folder.exists() or file_target.read_text() != "payload":
+            raise RuntimeError("F8 did not remove the links or changed their targets")
+        modes = [stat.S_IMODE(path.stat().st_mode) for path in (file_target, directory_target)]
+        if modes != [0o400, 0o500]:
+            raise RuntimeError(f"F8 changed link target permissions: {modes}")
+        print("F8 deleted links in a read-only directory and preserved both targets")
+    finally:
+        if folder.exists():
+            folder.chmod(0o755)
+        directory_target.chmod(0o700)
+
+
 def check_trash(executable, root, source, target, replace):
     home = root / "home"
     custom = home / ".config" / "far2l" / "trash.sh"
@@ -157,7 +204,8 @@ def main():
     args = parser.parse_args()
     executable = str(args.far2l.resolve(strict=True))
     os.environ["FAR2L_TEST_PANEL_PROFILE"] = "1"
-    for scenario in (check_refresh, check_recursive_mode, check_time, check_trash):
+    for scenario in (check_refresh, check_recursive_mode, check_time, check_blank_times,
+                     check_delete_links, check_trash):
         for replace in ((False, True) if scenario == check_trash else (None,)):
             with tempfile.TemporaryDirectory(prefix="far2l-ops-") as work:
                 root = Path(work).resolve()

@@ -113,14 +113,19 @@ def run(executable, scenario, batch_selected):
             queued_name = order[2]
         else:
             conflict = target / "f0001.dat"
-        if scenario in ("skip", "replace-source", "replace-queued-source"):
+        if scenario in ("skip", "replace-source"):
             conflict.write_bytes(ORIGINAL)
             conflict.chmod(stat.S_IMODE((source / conflict.name).stat().st_mode))
             skipped = manifest(target)
 
         options = ["-set:Language.Main=English", "-set:System.SmallCopyWorkers=4",
                    "-set:Confirmations.Esc=0"]
-        terminal = Terminal(executable, root / "profile", left, right, None, options)
+        release = root / "release-publication"
+        late_conflict = scenario in ("overwrite", "replace-queued-source")
+        env = {"FAR2L_TEST_SMALL_COPY_PAUSE_FILE": str(release),
+               "FAR2L_TEST_SMALL_COPY_PAUSE_BATCH": "2" if scenario == "cancel" else "1"} \
+            if late_conflict or scenario == "cancel" else None
+        terminal = Terminal(executable, root / "profile", left, right, None, options, env)
         try:
             terminal.select_first()
             if selected:
@@ -128,15 +133,18 @@ def run(executable, scenario, batch_selected):
             terminal.drain(0.03)
             previous_reads = terminal.panel_reads(left)
             start_copy(terminal)
-            if not selected or batch_selected:
+            if env is not None:
+                wait_until(terminal, lambda: "SmallFileCopy: publication paused" in terminal.log.read_text(),
+                           "the batch to stop before publication")
+            elif (not selected or batch_selected) and scenario not in ("skip", "replace-source"):
                 wait_until(terminal, lambda: "SmallFileCopy: batch started" in terminal.log.read_text(),
                            "the parallel batch to start")
 
-            if scenario == "overwrite":
-                # Create the conflict after F5 has entered the parallel path.
+            if late_conflict:
                 with conflict.open("xb") as stream:
                     stream.write(ORIGINAL)
-                conflict.chmod(0o600)
+                conflict.chmod(stat.S_IMODE((source / conflict.name).stat().st_mode))
+                release.touch()
             if scenario in ("skip", "overwrite", "replace-source", "replace-queued-source"):
                 terminal.wait_for(b"File already exists", b"Overwrite", b"Skip")
                 if conflict.read_bytes() != ORIGINAL:
@@ -156,9 +164,8 @@ def run(executable, scenario, batch_selected):
                     expected = original.copy()
                 terminal.send(b"s" if scenario == "skip" else b"o")
             elif scenario == "cancel":
-                wait_until(terminal, lambda: any(target.glob("f*.dat"))
-                           and terminal.log.read_text().count("SmallFileCopy: batch started") >= 2,
-                           "published files and a new batch in flight")
+                if not any(target.glob("f*.dat")):
+                    raise RuntimeError("no files were published before the second batch")
                 terminal.send(b"\x1b")
 
             terminal.wait_panel_refresh(left, previous_reads)

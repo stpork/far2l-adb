@@ -238,16 +238,16 @@ struct IUnmakeWritable
 
 typedef std::unique_ptr<IUnmakeWritable> IUnmakeWritablePtr;
 
-IUnmakeWritablePtr apiMakeWritable(LPCWSTR lpFileName);
+IUnmakeWritablePtr apiMakeWritable(LPCWSTR lpFileName, bool parentOnly = false);
 
 class TemporaryMakeWritable
 {
 	IUnmakeWritablePtr _unmake;
 
 public:
-	inline TemporaryMakeWritable(LPCWSTR lpFileName)
+	inline TemporaryMakeWritable(LPCWSTR lpFileName, bool parentOnly = false)
 		:
-		_unmake(apiMakeWritable(lpFileName))
+		_unmake(apiMakeWritable(lpFileName, parentOnly))
 	{}
 
 	inline ~TemporaryMakeWritable()
