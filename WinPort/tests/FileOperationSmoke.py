@@ -107,7 +107,12 @@ def check_recursive_mode(executable, root, source, target):
         click(terminal, mode_x, mode_y)
         terminal.send(b"\x1b[H0750\r")
         terminal.wait_for(os.fsencode(source) + b"}")
-    modes = [stat.S_IMODE(path.stat().st_mode) for path in (folder, child, nested, leaf)]
+        deadline = time.monotonic() + 5
+        while True:
+            modes = [stat.S_IMODE(path.stat().st_mode) for path in (folder, child, nested, leaf)]
+            if modes == [0o750] * 4 or time.monotonic() >= deadline:
+                break
+            terminal.read(0.05)
     if modes != [0o750] * 4:
         raise RuntimeError(f"incorrect recursive modes: {modes!r}")
     print("Ctrl+A applied permissions to the selected directory and its descendants")
