@@ -124,14 +124,20 @@ int ReplaceHardLinkNative(const char *source, const char *target, const struct s
 	struct stat stageStat{};
 	if (fstatat(parent, staging.c_str(), &stageStat, AT_SYMLINK_NOFOLLOW) != 0)
 		return -1;
-	if (!S_ISDIR(stageStat.st_mode) || stageStat.st_uid != geteuid() || (stageStat.st_mode & 0077)) {
-		errno = EPERM;
-		return -1;
-	}
-
 	const auto sameStage = [&stageStat](const struct stat &current) {
 		return current.st_dev == stageStat.st_dev && current.st_ino == stageStat.st_ino;
 	};
+	if (!S_ISDIR(stageStat.st_mode) || stageStat.st_uid != geteuid()) {
+		errno = EPERM;
+		return -1;
+	}
+	if (stageStat.st_mode & 0077) {
+		struct stat currentStage{};
+		if (fstatat(parent, staging.c_str(), &currentStage, AT_SYMLINK_NOFOLLOW) == 0 && sameStage(currentStage))
+			unlinkat(parent, staging.c_str(), AT_REMOVEDIR);
+		errno = EPERM;
+		return -1;
+	}
 	const FDScope temporary(openat(parent, staging.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
 	struct stat currentStage{};
 	bool ours = temporary.Valid() && fstat(temporary, &currentStage) == 0;
