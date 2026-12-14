@@ -39,6 +39,11 @@ int RenameNoReplaceAt(int sourceDir, const char *source, int destinationDir, con
 #if defined(__APPLE__) || defined(__linux__)
 int ReplaceHardLinkNative(const char *source, const char *target, const struct stat &approved)
 {
+	if (!S_ISREG(approved.st_mode) && !S_ISLNK(approved.st_mode)) {
+		errno = EEXIST;
+		return -1;
+	}
+
 	const std::string destination(target);
 	const auto slash = destination.rfind('/');
 	const auto directory = slash == std::string::npos ? "." : destination.substr(0, slash + 1);
@@ -87,16 +92,22 @@ int ReplaceHardLinkNative(const char *source, const char *target, const struct s
 		int fd;
 		mode_t mode;
 		bool changed = false;
+		int Restore()
+		{
+			if (!changed)
+				return 0;
+			changed = false;
+			struct stat current{};
+			if (fstat(fd, &current) != 0)
+				return -1;
+			return (current.st_mode & 07777) == (mode | S_IWUSR) ? fchmodat(fd, ".", mode, 0) : 0;
+		}
 		~RestoreDirectoryMode()
 		{
-			if (changed) {
-				const int error = errno;
-				struct stat current{};
-				if (fstat(fd, &current) != 0
-						|| ((current.st_mode & 07777) == (mode | S_IWUSR) && fchmodat(fd, ".", mode, 0) != 0))
-					perror("far2l: restore hardlink parent permissions");
-				errno = error;
-			}
+			const int error = errno;
+			if (Restore() != 0)
+				perror("far2l: restore hardlink parent permissions");
+			errno = error;
 		}
 	} restoreMode{parent, static_cast<mode_t>(parentStat.st_mode & 07777)};
 	if (mkdirat(parent, staging.c_str(), 0700) != 0) {
@@ -142,6 +153,8 @@ int ReplaceHardLinkNative(const char *source, const char *target, const struct s
 		unlinkat(temporary, "item", 0);
 	if (fstatat(parent, staging.c_str(), &currentStage, AT_SYMLINK_NOFOLLOW) == 0 && sameStage(currentStage))
 		unlinkat(parent, staging.c_str(), AT_REMOVEDIR);
+	if (result && restoreMode.Restore() != 0)
+		return 1;
 	errno = error;
 	return result ? 0 : -1;
 }

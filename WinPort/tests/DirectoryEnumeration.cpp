@@ -384,6 +384,15 @@ namespace
 		else
 			Require(result == 0 && fs::equivalent(source, target), "replace a hardlink in its owned parent");
 		Require(after == readOnly, "restore the parent's original mode after replacing a hardlink");
+		if (!inheritGroup) {
+			fs::remove(target);
+			Require(mkfifo(target.c_str(), 0600) == 0, "create a special hardlink target");
+			Require(lstat(target.c_str(), &approved) == 0, "capture the special target");
+			Require(ReplaceHardLinkNative(source.c_str(), target.c_str(), approved) == -1, "reject a special target");
+			struct stat unchanged{};
+			Require(lstat(target.c_str(), &unchanged) == 0 && S_ISFIFO(unchanged.st_mode)
+					&& unchanged.st_ino == approved.st_ino, "preserve a FIFO when replacement is rejected");
+		}
 	}
 #endif
 

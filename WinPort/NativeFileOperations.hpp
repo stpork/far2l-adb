@@ -9,6 +9,7 @@ int RenameNoReplaceAt(int sourceDir, const char *source, int destinationDir, con
 
 #if defined(__APPLE__) || defined(__linux__)
 struct stat;
+// Returns 1 if publication succeeded but restoring the parent mode failed.
 int ReplaceHardLinkNative(const char *source, const char *target, const struct stat &approved);
 #endif
 

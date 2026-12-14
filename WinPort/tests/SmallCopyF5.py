@@ -21,6 +21,9 @@ ORIGINAL = b"existing target"
 def manifest(directory):
     result = {}
     for path in directory.rglob("*"):
+        if path.is_symlink():
+            result[path.relative_to(directory).as_posix()] = ("symlink", os.readlink(path))
+            continue
         if path.is_dir():
             continue
         info = path.stat()
@@ -98,7 +101,7 @@ def run(executable, scenario, batch_selected):
         right.mkdir()
         selected = scenario == "selected"
         source, target = (left, right) if selected else (left / "workload", right / "workload")
-        queued_replacement = scenario == "replace-queued-source"
+        queued_replacement = scenario in ("replace-queued-source", "replace-queued-with-link")
         make_files(source, 16 if queued_replacement else 160)
         if scenario == "nested":
             make_files(source / "alpha", 16, 200)
@@ -119,9 +122,9 @@ def run(executable, scenario, batch_selected):
             skipped = manifest(target)
 
         options = ["-set:Language.Main=English", "-set:System.SmallCopyWorkers=4",
-                   "-set:Confirmations.Esc=0"]
+                   "-set:Confirmations.Esc=0", "-set:System.HowCopySymlink=0"]
         release = root / "release-publication"
-        late_conflict = scenario in ("overwrite", "replace-queued-source")
+        late_conflict = scenario == "overwrite" or queued_replacement
         revalidate_stage = scenario == "replace-staged-source"
         env = {"FAR2L_TEST_SMALL_COPY_PAUSE_FILE": str(release),
                "FAR2L_TEST_SMALL_COPY_PAUSE_BATCH": "2" if scenario == "cancel" else "1"} \
@@ -162,20 +165,25 @@ def run(executable, scenario, batch_selected):
                 original = manifest(source)
                 expected = original.copy()
                 release.touch()
-            if scenario in ("skip", "overwrite", "replace-source", "replace-queued-source"):
+            if scenario in ("skip", "overwrite", "replace-source") or queued_replacement:
                 terminal.wait_for(b"File already exists", b"Overwrite", b"Skip")
                 if conflict.read_bytes() != ORIGINAL:
                     raise RuntimeError("batch modified a conflict before the dialog was answered")
-                if scenario in ("replace-source", "replace-queued-source"):
+                if scenario == "replace-source" or queued_replacement:
                     filename = queued_name if queued_replacement else conflict.name
                     if queued_replacement and (target / filename).exists():
                         raise RuntimeError("the next source was already published")
                     source_file = source / filename
                     old = source_file.stat()
                     replacement = root / "replacement"
-                    replacement.write_bytes(os.urandom(old.st_size))
-                    replacement.chmod(stat.S_IMODE(old.st_mode))
-                    os.utime(replacement, ns=(old.st_atime_ns, old.st_mtime_ns))
+                    if scenario == "replace-queued-with-link":
+                        referent = root / "referent"
+                        referent.write_bytes(b"symlink contents")
+                        replacement.symlink_to(referent)
+                    else:
+                        replacement.write_bytes(os.urandom(old.st_size))
+                        replacement.chmod(stat.S_IMODE(old.st_mode))
+                        os.utime(replacement, ns=(old.st_atime_ns, old.st_mtime_ns))
                     replacement.replace(source_file)
                     original = manifest(source)
                     expected = original.copy()
@@ -220,7 +228,8 @@ def run(executable, scenario, batch_selected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("far2l", type=pathlib.Path)
-    scenarios = ("integrity", "nested", "selected", "skip", "overwrite", "replace-source", "replace-queued-source", "cancel", "concurrent")
+    scenarios = ("integrity", "nested", "selected", "skip", "overwrite", "replace-source",
+                 "replace-queued-source", "replace-queued-with-link", "cancel", "concurrent")
     staged_failures = ("staged-write", "staged-close")
     linux_cases = (*staged_failures, "replace-staged-source")
     parser.add_argument("--background-copy", action="store_true",

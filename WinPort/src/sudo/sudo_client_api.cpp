@@ -683,7 +683,7 @@ extern "C" __attribute__ ((visibility("default"))) int sdc_replace_hardlink(
 {
 	ClientReconstructCurDir crcd(destination);
 	const int result = ReplaceHardLinkNative(source, destination, *approved);
-	if (result == 0 || !IsAccessDeniedErrno() || !TouchClientConnection(true))
+	if (result >= 0 || !IsAccessDeniedErrno() || !TouchClientConnection(true))
 		return result;
 	try {
 		ClientTransaction ct(SUDO_CMD_REPLACE_HARDLINK);
