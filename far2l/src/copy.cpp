@@ -1777,6 +1777,10 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 		struct stat existing{};
 		if (lstat(destinationBytes.c_str(), &existing) == 0 || errno != ENOENT)
 			return COPY_FAILURE;
+#ifdef __linux__
+	if (batchDirectory.IsEmpty() && !batch.ProbeDestination(directory.GetMB()))
+		return COPY_FAILURE;
+#endif
 		if ((batchDirectory != directory || jobs.size() == SmallFileCopy::BatchLimit) && !flushSmallCopies())
 			return COPY_CANCEL;
 		batchDirectory = directory;
