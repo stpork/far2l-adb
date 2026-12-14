@@ -92,10 +92,12 @@ struct COPY_FLAGS
 class ShellCopyFileExtendedAttributes
 {
 	FileExtendedAttributes _xattr;
-	bool _apply;
+	FemaleBool _query;
 
 public:
 	ShellCopyFileExtendedAttributes(File &f);
+	bool NoAttributesToCopy() const { return _query == FB_YES && _xattr.empty(); }
+	void PreserveAccessAcl() { _xattr.erase("system.posix_acl_access"); }
 	void ApplyToCopied(File &f);
 };
 
@@ -135,6 +137,7 @@ class ShellFileTransfer
 	DWORD _ModeToCreateWith = 0;
 	struct stat _MoveResumeSourceEntry{};
 	std::optional<struct stat> _MoveResumeSource;
+	mode_t _ResumeTargetMode = 0;
 	std::optional<VerifiedMoveResume> _EmptyMoveResume;
 	class ResumeDestinationMode;
 	std::unique_ptr<ResumeDestinationMode> _ResumePermissions;
@@ -165,7 +168,7 @@ public:
 			const std::function<int()> &TakeSource, const FAR_FIND_DATA_EX *resumeTarget);
 	~ShellFileTransfer();
 
-	std::optional<VerifiedMoveResume> Do();
+	std::optional<VerifiedMoveResume> Do(bool copyResumeAccessMode);
 };
 
 class ShellCopy
@@ -220,7 +223,7 @@ class ShellCopy
 
 	int ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &SrcData, FARString &strDestName,
 			int Append, int Resume, const std::function<int()> &TakeSource, const struct stat *hardLinkTarget,
-			const FAR_FIND_DATA_EX *resumeTarget = nullptr);
+			const FAR_FIND_DATA_EX *resumeTarget = nullptr, bool copyResumeAccessMode = false);
 
 	int DeleteAfterMove(const wchar_t *Name, DWORD Attr);
 	void SetDestDizPath(const wchar_t *DestPath);

@@ -169,12 +169,9 @@ extern "C"
 		return sdc_open(pathname, flags, mode);
 	}
 
-	HANDLE WINPORT(CreateFile)( LPCWSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode,
-		const DWORD *UnixMode, DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes, HANDLE hTemplateFile)
+	static int OpenFileDescriptor(LPCWSTR lpFileName, DWORD dwDesiredAccess, const DWORD *UnixMode,
+		DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes, int nativeFlags, bool localOnly)
 	{
-		//return CreateFile( lpFileName, dwDesiredAccess, dwShareMode,
-		//	lpSecurityAttributes, dwCreationDisposition,
-		//	dwFlagsAndAttributes, hTemplateFile);
 		int flags = 0;
 		const bool want_read = (dwDesiredAccess & (GENERIC_READ|GENERIC_ALL|FILE_READ_DATA|FILE_READ_ATTRIBUTES)) != 0;
 		const bool want_write = (dwDesiredAccess & (GENERIC_WRITE|GENERIC_ALL|FILE_WRITE_DATA|FILE_WRITE_ATTRIBUTES)) != 0;
@@ -215,13 +212,10 @@ extern "C"
 		}
 		mode&= 0777; // may be allow also SUID/SGID?
 
-		int r = os_call_int(open_all_args, path.c_str(), flags, mode);
-		if (r==-1) {
-			//fprintf(stderr, "CreateFile: %ls - dwDesiredAccess=0x%x flags=0x%x mode=0%o path=%s errno=%d\n",
-			//	lpFileName, dwDesiredAccess, flags, mode, path.c_str(), errno);
-
-			return INVALID_HANDLE_VALUE;
-		}
+		flags |= nativeFlags;
+		int r = localOnly ? open(path.c_str(), flags, mode) : os_call_int(open_all_args, path.c_str(), flags, mode);
+		if (r < 0)
+			return r;
 
 #ifndef __linux__
 		if ((dwFlagsAndAttributes & (FILE_FLAG_WRITE_THROUGH|FILE_FLAG_NO_BUFFERING)) != 0) {
@@ -247,7 +241,19 @@ extern "C"
 			}
 		}*/
 
-		return AdoptLocalFileDescriptor(r);
+		return r;
+	}
+
+	extern "C++" int OpenExistingFileNonblocking(LPCWSTR path, DWORD access, DWORD flags, bool localOnly)
+	{
+		return OpenFileDescriptor(path, access, nullptr, OPEN_EXISTING, flags, O_NONBLOCK | O_NOCTTY, localOnly);
+	}
+
+	HANDLE WINPORT(CreateFile)( LPCWSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode,
+		const DWORD *UnixMode, DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes, HANDLE hTemplateFile)
+	{
+		return AdoptLocalFileDescriptor(OpenFileDescriptor(lpFileName, dwDesiredAccess, UnixMode,
+			dwCreationDisposition, dwFlagsAndAttributes, 0, false));
 	}
 
 	BOOL WINPORT(MoveFile)(LPCWSTR ExistingFileName, LPCWSTR NewFileName )
