@@ -2688,8 +2688,6 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 			if (strDest.ContainsAnyOf("*?"))
 				ConvertWildcards(strSelName, strDest, SelectedFolderNameLength);
 
-			DestAttr = apiGetFileAttributes(strDest);
-
 			FARString strDestPath = strDest;
 			FAR_FIND_DATA_EX SrcData;
 			SrcData.Clear();
@@ -2712,6 +2710,7 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 						return COPY_FAILURE;
 				}
 			} else {
+				DestAttr = apiGetFileAttributes(strDest);
 				// проверка на вшивость ;-)
 
 				if (!apiGetFindDataForExactPathName(strSelName, SrcData)) {
