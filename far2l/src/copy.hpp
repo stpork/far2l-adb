@@ -40,6 +40,13 @@ class Panel;
 
 #include <WinCompat.h>
 #include "FARString.hpp"
+#include <cstdint>
+#include <ctime>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <sys/stat.h>
+#include <vector>
 
 enum COPY_CODES
 {
@@ -85,10 +92,12 @@ struct COPY_FLAGS
 class ShellCopyFileExtendedAttributes
 {
 	FileExtendedAttributes _xattr;
-	bool _apply;
+	FemaleBool _query;
 
 public:
 	ShellCopyFileExtendedAttributes(File &f);
+	bool NoAttributesToCopy() const { return _query == FB_YES && _xattr.empty(); }
+	void PreserveAccessAcl() { _xattr.erase("system.posix_acl_access"); }
 	void ApplyToCopied(File &f);
 };
 
@@ -108,6 +117,12 @@ public:
 	char *const Ptr;
 };
 
+struct VerifiedMoveResume
+{
+	FARString Destination;
+	struct stat SourceEntry, Source, Target;
+};
+
 class ShellFileTransfer
 {
 	const wchar_t *_SrcName;
@@ -120,29 +135,46 @@ class ShellFileTransfer
 	int64_t _AppendPos = -1;
 	DWORD _DstFlags    = 0;
 	DWORD _ModeToCreateWith = 0;
+	struct stat _MoveResumeSourceEntry{};
+	std::optional<struct stat> _MoveResumeSource;
+	mode_t _ResumeTargetMode = 0;
+	std::optional<VerifiedMoveResume> _EmptyMoveResume;
+	class ResumeDestinationMode;
+	std::unique_ptr<ResumeDestinationMode> _ResumePermissions;
 
-	File _SrcFile, _DestFile;
+	File _SrcFile, _DestFile, _ResumeTargetReader;
 	bool _LastWriteWasHole = false;
+	bool _SourceAtEnd = false;
+	bool _WroteDestination = false;
+#ifdef __linux__
+	bool _TryCopyFileRange = true;
+#endif
+	bool _TrySparseSeek = true;
+	uint64_t _SparseProbeAfter = 0;
 	bool _Done             = false;
 	std::unique_ptr<ShellCopyFileExtendedAttributes> _XAttrCopyPtr;
 
 	void Undo();
+	struct stat VerifyMoveResume(off_t length, const FAR_FIND_DATA_EX *approved = nullptr);
 	void RetryCancel(const wchar_t *Text, const wchar_t *Object);
 	DWORD PieceWrite(const void *Data, DWORD Size);
 	DWORD PieceWriteHole(DWORD Size);
+	DWORD SkipSourceHole();
 	DWORD PieceCopy();
 
 public:
 	ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA_EX &SrcData, const FARString &strDestName,
-			bool Append, bool Resume, ShellCopyBuffer &CopyBuffer, COPY_FLAGS &Flags);
+			bool Append, bool Resume, ShellCopyBuffer &CopyBuffer, COPY_FLAGS &Flags,
+			const std::function<int()> &TakeSource, const FAR_FIND_DATA_EX *resumeTarget);
 	~ShellFileTransfer();
 
-	void Do();
+	std::optional<VerifiedMoveResume> Do(bool copyResumeAccessMode);
 };
 
 class ShellCopy
 {
 	COPY_FLAGS Flags;
+	std::optional<VerifiedMoveResume> ResumeBeforeDelete;
 	Panel *SrcPanel, *DestPanel;
 	int SrcPanelMode, DestPanelMode;
 	DizList DestDiz;
@@ -163,6 +195,8 @@ class ShellCopy
 	ReparsePointTypes RPT;
 	ShellCopyBuffer CopyBuffer;
 	bool CaseInsensitiveFS{false};
+	bool UpdateDiz{false};
+	bool CopyTotalsCalculated{false};
 
 	std::vector<FARString> SelectedPanelItems;
 	struct CopiedDirectory
@@ -179,14 +213,17 @@ class ShellCopy
 
 	bool IsSymlinkTargetAlsoCopied(const wchar_t *SymLink);
 
+	std::optional<COPY_CODES> TryRenameDirectory(const wchar_t *destination);
 	COPY_CODES CopyFileTree(const wchar_t *Dest);
 	COPY_CODES ShellCopyOneFile(const wchar_t *Src, const FAR_FIND_DATA_EX &SrcData, FARString &strDest,
-			int KeepPathPos, int Rename);
+			int KeepPathPos, int Rename, const std::function<int()> &TakeSource = {});
+	bool CopyAsSymlink(const wchar_t *source, const wchar_t *destination, DWORD attributes);
 	COPY_CODES ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND_DATA_EX &SrcData,
-			FARString &strDest, int KeepPathPos, int Rename);
+			FARString &strDest, int KeepPathPos, int Rename, const std::function<int()> &TakeSource);
 
 	int ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &SrcData, FARString &strDestName,
-			int Append, int Resume);
+			int Append, int Resume, const std::function<int()> &TakeSource, const struct stat *hardLinkTarget,
+			const FAR_FIND_DATA_EX *resumeTarget = nullptr, bool copyResumeAccessMode = false);
 
 	int DeleteAfterMove(const wchar_t *Name, DWORD Attr);
 	void SetDestDizPath(const wchar_t *DestPath);

@@ -141,6 +141,8 @@ public:
 	bool Open(LPCWSTR Object, DWORD dwDesiredAccess, DWORD dwShareMode, const DWORD *UnixMode,
 			DWORD dwCreationDistribution, DWORD dwFlagsAndAttributes = 0, HANDLE hTemplateFile = nullptr,
 			bool ForceElevation = false);
+	bool AdoptLocalDescriptor(int fd);
+	bool ReadWithEnd(LPVOID buffer, DWORD size, LPDWORD bytesRead, bool &atEnd);
 	bool Read(LPVOID Buffer, DWORD NumberOfBytesToRead, LPDWORD NumberOfBytesRead,
 			LPOVERLAPPED Overlapped = nullptr);
 	bool Write(LPCVOID Buffer, DWORD NumberOfBytesToWrite, LPDWORD NumberOfBytesWritten,
@@ -236,16 +238,16 @@ struct IUnmakeWritable
 
 typedef std::unique_ptr<IUnmakeWritable> IUnmakeWritablePtr;
 
-IUnmakeWritablePtr apiMakeWritable(LPCWSTR lpFileName);
+IUnmakeWritablePtr apiMakeWritable(LPCWSTR lpFileName, bool parentOnly = false);
 
 class TemporaryMakeWritable
 {
 	IUnmakeWritablePtr _unmake;
 
 public:
-	inline TemporaryMakeWritable(LPCWSTR lpFileName)
+	inline TemporaryMakeWritable(LPCWSTR lpFileName, bool parentOnly = false)
 		:
-		_unmake(apiMakeWritable(lpFileName))
+		_unmake(apiMakeWritable(lpFileName, parentOnly))
 	{}
 
 	inline ~TemporaryMakeWritable()

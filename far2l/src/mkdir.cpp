@@ -98,11 +98,33 @@ LONG_PTR WINAPI MkDirDlgProc(HANDLE hDlg, int Msg, int Param1, LONG_PTR Param2)
 	return DefDlgProc(hDlg, Msg, Param1, Param2);
 }
 
+static bool CreateMissingParents(FARString &name)
+{
+	wchar_t *path = name.GetBuffer();
+	if (HasPathPrefix(path))
+		path+= 4;
+
+	bool created = false;
+	for (wchar_t *part = path; *part; ++part) {
+		if (!IsSlash(*part))
+			continue;
+
+		const wchar_t next = part[1];
+		part[1] = 0;
+		if (apiGetFileAttributes(path) == INVALID_FILE_ATTRIBUTES && apiCreateDirectory(path, nullptr)) {
+			TreeList::AddTreeName(path);
+			created = true;
+		}
+		part[1] = next;
+	}
+	name.ReleaseBuffer();
+	return created;
+}
+
 void ShellMakeDir(Panel *SrcPanel)
 {
 	FARString strDirName;
 	FARString strOriginalDirName;
-	wchar_t *lpwszDirName;
 	UserDefinedList DirList(0, 0, ULF_UNIQUE);
 	DialogDataEx MkDirDlgData[] = {
 		{DI_DOUBLEBOX, 3, 1, 72, 8, {}, 0, Msg::MakeFolderTitle},
@@ -131,32 +153,21 @@ void ShellMakeDir(Panel *SrcPanel)
 
 			// Unquote(DirName);
 			DeleteEndSlash(strDirName, true);
-			lpwszDirName = strDirName.GetBuffer();
-			bool bSuccess = false;
-
-			if (HasPathPrefix(lpwszDirName)) {
-				lpwszDirName+= 4;
-			}
-			for (wchar_t *ChPtr = lpwszDirName; *ChPtr; ChPtr++) {
-				if (IsSlash(*ChPtr)) {
-					wchar_t Ch = ChPtr[1];
-					ChPtr[1] = 0;
-
-					if ((apiGetFileAttributes(lpwszDirName) == INVALID_FILE_ATTRIBUTES)
-							&& apiCreateDirectory(lpwszDirName, nullptr)) {
-						TreeList::AddTreeName(lpwszDirName);
-						bSuccess = true;
-					}
-
-					ChPtr[1] = Ch;
+			BOOL created = apiCreateDirectory(strDirName, nullptr);
+			bool parentCreated = false;
+			if (!created) {
+				const DWORD error = WINPORT(GetLastError)();
+				if (error != ERROR_ALREADY_EXISTS) {
+					parentCreated = CreateMissingParents(strDirName);
+					if (parentCreated || error == ERROR_FILE_NOT_FOUND)
+						created = apiCreateDirectory(strDirName, nullptr);
+					else
+						WINPORT(SetLastError)(error);
 				}
 			}
 
-			strDirName.ReleaseBuffer();
-			BOOL bSuccess2;
 			bool bSkip = false;
-
-			while (!(bSuccess2 = apiCreateDirectory(strDirName, nullptr))) {
+			while (!created) {
 				int LastError = WINPORT(GetLastError)();
 
 				if (LastError == ERROR_ALREADY_EXISTS) {
@@ -175,7 +186,7 @@ void ShellMakeDir(Panel *SrcPanel)
 						bSkip = (0==Message(MSG_WARNING | MSG_ERRORTYPE, 2, Msg::Error, Msg::CannotCreateFolder,
 											strOriginalDirName, Msg::Skip, Msg::Cancel));
 
-					if (bSuccess || bSkip)
+					if (parentCreated || bSkip)
 						break;
 					else
 						return;
@@ -192,15 +203,16 @@ void ShellMakeDir(Panel *SrcPanel)
 					}
 
 					if (ret) {
-						if (bSuccess || bSkip)
+						if (parentCreated || bSkip)
 							break;
 						else
 							return;
 					}
 				}
+				created = apiCreateDirectory(strDirName, nullptr);
 			}
 
-			if (bSuccess2)
+			if (created)
 				TreeList::AddTreeName(strDirName);
 			else if (!bSkip)
 				break;
