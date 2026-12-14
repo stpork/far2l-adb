@@ -163,7 +163,9 @@ class ShellFileTransfer
 	DWORD _ModeToCreateWith = 0;
 	struct stat _MoveResumeSourceEntry{};
 	std::optional<struct stat> _MoveResumeSource;
-	mode_t _ResumeModeToRestore = 0;
+	std::optional<VerifiedMoveResume> _EmptyMoveResume;
+	class ResumeDestinationMode;
+	std::unique_ptr<ResumeDestinationMode> _ResumePermissions;
 
 	File _SrcFile, _DestFile, _ResumeTargetReader;
 	bool _LastWriteWasHole = false;
@@ -178,7 +180,7 @@ class ShellFileTransfer
 	std::unique_ptr<ShellCopyFileExtendedAttributes> _XAttrCopyPtr;
 
 	void Undo();
-	struct stat VerifyMoveResume(off_t length);
+	struct stat VerifyMoveResume(off_t length, const FAR_FIND_DATA_EX *approved = nullptr);
 	void RetryCancel(const wchar_t *Text, const wchar_t *Object);
 	DWORD PieceWrite(const void *Data, DWORD Size);
 	DWORD PieceWriteHole(DWORD Size);
@@ -189,10 +191,10 @@ public:
 	ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA_EX &SrcData, const FARString &strDestName,
 			const FARString &writePath, bool createNew, bool Append, bool Resume,
 			ShellCopyBuffer &CopyBuffer, COPY_FLAGS &Flags, ShellCopyProgressState &ProgressState,
-			const std::function<int()> &TakeSource);
+			const std::function<int()> &TakeSource, const FAR_FIND_DATA_EX *resumeTarget);
 	~ShellFileTransfer();
 
-	std::optional<VerifiedMoveResume> Do(mode_t resumeMode);
+	std::optional<VerifiedMoveResume> Do();
 };
 
 class ShellCopy

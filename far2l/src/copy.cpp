@@ -3599,6 +3599,8 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 		if (Flags.LINK && RPT == RP_HARDLINK)
 			return COPY_RETRY;
 #endif
+		if (Flags.MOVE && Resume)
+			return COPY_RETRY;
 		int RetCode;
 		FARString strNewName;
 
@@ -3735,12 +3737,68 @@ static bool SameFileVersion(const struct stat &a, const struct stat &b)
 			&& a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
 }
 
-struct stat ShellFileTransfer::VerifyMoveResume(off_t length)
+static bool IsApprovedResumeTarget(const struct stat &current, const FAR_FIND_DATA_EX &approved)
+{
+	return S_ISREG(current.st_mode) && S_ISREG(approved.dwUnixMode)
+			&& static_cast<uint64_t>(current.st_dev) == approved.UnixDevice
+			&& static_cast<uint64_t>(current.st_ino) == approved.UnixNode;
+}
+
+class ShellFileTransfer::ResumeDestinationMode
+{
+	FDScope _file;
+	mode_t _original, _temporary;
+	bool _restore = false;
+
+public:
+	ResumeDestinationMode(const FARString &path, const FAR_FIND_DATA_EX &approved)
+		: _file(sdc_open(path.GetMB().c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC))
+	{
+		struct stat current{};
+		if (!_file.Valid() || sdc_fstat(_file, &current) != 0)
+			throw ErrnoSaver();
+		if (!IsApprovedResumeTarget(current, approved))
+			throw ErrnoSaver(EBUSY);
+		if (current.st_mode & (S_ISUID | S_ISGID))
+			throw ErrnoSaver(EACCES);
+		_original = current.st_mode & 07777;
+		_temporary = _original | S_IWUSR;
+		if (_temporary == _original)
+			return;
+		if (sdc_fchmod(_file, _temporary) != 0)
+			throw ErrnoSaver();
+		_restore = true;
+	}
+
+	bool Restore()
+	{
+		if (!_restore)
+			return true;
+		struct stat current{};
+		if (sdc_fstat(_file, &current) != 0)
+			return false;
+		if ((current.st_mode & 07777) == _temporary && sdc_fchmod(_file, _original) != 0)
+			return false;
+		_restore = false;
+		return true;
+	}
+
+	~ResumeDestinationMode()
+	{
+		const ErrnoSaver saved;
+		if (!Restore())
+			perror("far2l: restore resumed move destination permissions");
+	}
+};
+
+struct stat ShellFileTransfer::VerifyMoveResume(off_t length, const FAR_FIND_DATA_EX *approved)
 {
 	struct stat source{}, target{};
 	if (sdc_fstat(_SrcFile.Descriptor(), &source) != 0 || sdc_fstat(_DestFile.Descriptor(), &target) != 0)
 		throw ErrnoSaver();
 
+	if (approved && !IsApprovedResumeTarget(target, *approved))
+		throw ErrnoSaver(EBUSY);
 	if (!S_ISREG(source.st_mode) || !S_ISREG(target.st_mode)
 			|| (source.st_dev == target.st_dev && source.st_ino == target.st_ino)
 			|| target.st_size != length || length < 0 || length > source.st_size
@@ -3804,7 +3862,7 @@ struct stat ShellFileTransfer::VerifyMoveResume(off_t length)
 ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA_EX &SrcData,
 		const FARString &strDestName, const FARString &writePath, bool createNew,
 		bool Append, bool Resume, ShellCopyBuffer &CopyBuffer, COPY_FLAGS &Flags,
-		ShellCopyProgressState &ProgressState, const std::function<int()> &TakeSource)
+		ShellCopyProgressState &ProgressState, const std::function<int()> &TakeSource, const FAR_FIND_DATA_EX *resumeTarget)
 	:
 	_SrcName(SrcName), _strDestName(strDestName), _writePath(writePath), _CopyBuffer(CopyBuffer), _Flags(Flags),
 	_ProgressState(ProgressState), _SrcData(SrcData), _UseCOW(Flags.USECOW), _DiscardOnFailure(createNew)
@@ -3837,16 +3895,16 @@ ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA
 	}
 
 	const DWORD disposition = Append || Resume ? OPEN_EXISTING : createNew ? CREATE_NEW : CREATE_ALWAYS;
-	bool DstOpened = _DestFile.Open(_writePath, GENERIC_WRITE, FILE_SHARE_READ,
-			_Flags.COPYACCESSMODE ? &_ModeToCreateWith : nullptr, disposition,
-			_DstFlags);
+	const auto openDestination = [&] {
+		return _DestFile.Open(_writePath, GENERIC_WRITE, FILE_SHARE_READ,
+				_Flags.COPYACCESSMODE ? &_ModeToCreateWith : nullptr, disposition, _DstFlags);
+	};
+	bool DstOpened = openDestination();
 
 	if ((_DstFlags & (FILE_FLAG_WRITE_THROUGH | FILE_FLAG_NO_BUFFERING)) != 0) {
 		if (!DstOpened) {
 			_DstFlags&= ~(FILE_FLAG_WRITE_THROUGH | FILE_FLAG_NO_BUFFERING);
-			DstOpened = _DestFile.Open(_writePath, GENERIC_WRITE, FILE_SHARE_READ,
-					_Flags.COPYACCESSMODE ? &_ModeToCreateWith : nullptr,
-					disposition, _DstFlags);
+			DstOpened = openDestination();
 			if (DstOpened) {
 				Flags.WRITETHROUGH = false;
 				fprintf(stderr, "COPY: unbuffered FAILED: 0x%x\n",
@@ -3854,6 +3912,27 @@ ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA
 			}
 		}	/* else
 			   fprintf(stderr, "COPY: unbuffered OK: 0x%x\n", DstFlags & (FILE_FLAG_WRITE_THROUGH|FILE_FLAG_NO_BUFFERING));*/
+	}
+
+	if (!DstOpened && Flags.MOVE && Resume && resumeTarget && !(resumeTarget->dwUnixMode & S_IWUSR)
+			&& (errno == EACCES || errno == EPERM)) {
+		if (!SrcData.nFileSize && !resumeTarget->nFileSize && !Flags.COPYXATTR) {
+			// With two empty files there are no bytes to write or compare.
+			struct stat source{}, target{};
+			if (sdc_fstat(_SrcFile.Descriptor(), &source) != 0 || sdc_lstat(strDestName.GetMB().c_str(), &target) != 0)
+				throw ErrnoSaver();
+			if (!S_ISREG(source.st_mode) || source.st_size != 0 || target.st_size != 0
+					|| !IsApprovedResumeTarget(target, *resumeTarget)
+					|| (source.st_dev == target.st_dev && source.st_ino == target.st_ino)
+					|| !SameNamedSource(Wide2MB(SrcName).c_str(), _MoveResumeSourceEntry, source))
+				throw ErrnoSaver(EBUSY);
+			FARString destination;
+			ConvertNameToFull(_strDestName, destination);
+			_EmptyMoveResume = VerifiedMoveResume{std::move(destination), _MoveResumeSourceEntry, source, target};
+			return;
+		}
+		_ResumePermissions = std::make_unique<ResumeDestinationMode>(strDestName, *resumeTarget);
+		DstOpened = openDestination();
 	}
 
 	if (!DstOpened) {
@@ -3885,7 +3964,7 @@ ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA
 				throw ErrnoSaver();
 			}
 			if (_Flags.MOVE)
-				_ResumeModeToRestore = VerifyMoveResume(_AppendPos).st_mode;
+				VerifyMoveResume(_AppendPos, resumeTarget);
 			else if (!_SrcFile.SetPointer(_AppendPos, nullptr, FILE_BEGIN))
 				throw ErrnoSaver();
 		}
@@ -3918,8 +3997,6 @@ ShellFileTransfer::~ShellFileTransfer()
 						&& current.st_size > _AppendPos && _DestFile.SetPointer(_AppendPos, nullptr, FILE_BEGIN))
 					_DestFile.SetEnd();
 			}
-			if (_ResumeModeToRestore && !_DestFile.Chmod(_ResumeModeToRestore))
-				perror("far2l: restore resumed move destination permissions");
 			_DestFile.Close();
 
 			if (_DiscardOnFailure) {
@@ -3935,10 +4012,12 @@ ShellFileTransfer::~ShellFileTransfer()
 		}
 }
 
-std::optional<VerifiedMoveResume> ShellFileTransfer::Do(mode_t resumeMode)
+std::optional<VerifiedMoveResume> ShellFileTransfer::Do()
 {
-	if (_MoveResumeSource && resumeMode)
-		_ResumeModeToRestore = resumeMode;
+	if (_EmptyMoveResume) {
+		_Done = true;
+		return std::move(_EmptyMoveResume);
+	}
 	_ProgressState.Progress->SetProgressValue(0, 0);
 
 	for (;;) {
@@ -3990,7 +4069,7 @@ std::optional<VerifiedMoveResume> ShellFileTransfer::Do(mode_t resumeMode)
 		if (_XAttrCopyPtr)
 			_XAttrCopyPtr->ApplyToCopied(_DestFile);
 
-		if (_Flags.COPYACCESSMODE
+		if (!_MoveResumeSource && _Flags.COPYACCESSMODE
 				&& (_ModeToCreateWith != _SrcData.dwUnixMode || (g_umask & _SrcData.dwUnixMode) != 0))
 			_DestFile.Chmod(_SrcData.dwUnixMode);
 
@@ -3999,14 +4078,8 @@ std::optional<VerifiedMoveResume> ShellFileTransfer::Do(mode_t resumeMode)
 
 	std::optional<VerifiedMoveResume> verified;
 	if (_MoveResumeSource) {
-		if (_ResumeModeToRestore) {
-			struct stat current{};
-			if (sdc_fstat(_DestFile.Descriptor(), &current) != 0
-					|| ((current.st_mode & 07777) != (_ResumeModeToRestore & 07777)
-							&& !_DestFile.Chmod(_ResumeModeToRestore)))
-				throw ErrnoSaver();
-			_ResumeModeToRestore = 0;
-		}
+		if (_ResumePermissions && !_ResumePermissions->Restore())
+			throw ErrnoSaver();
 		const auto target = VerifyMoveResume(_MoveResumeSource->st_size);
 		FARString destination;
 		ConvertNameToFull(_strDestName, destination);
@@ -4234,48 +4307,6 @@ static dev_t GetRDev(FARString SrcName)
     return 0;
 }
 
-namespace
-{
-class MoveResumeDestinationMode
-{
-	FDScope _file;
-	mode_t _mode = 0;
-
-public:
-	void MakeWritable(const FARString &path, const FAR_FIND_DATA_EX &approved)
-	{
-		if (!S_ISREG(approved.dwUnixMode) || (approved.dwUnixMode & S_IWUSR))
-			return;
-		_file = sdc_open(path.GetMB().c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-		struct stat current{};
-		if (!_file.Valid() || sdc_fstat(_file, &current) != 0)
-			throw ErrnoSaver();
-		if (!S_ISREG(current.st_mode) || static_cast<uint64_t>(current.st_dev) != approved.UnixDevice
-				|| static_cast<uint64_t>(current.st_ino) != approved.UnixNode)
-			throw ErrnoSaver(EBUSY);
-		if (current.st_mode & S_IWUSR)
-			return;
-		if (sdc_fchmod(_file, current.st_mode | S_IWUSR) != 0)
-			throw ErrnoSaver();
-		_mode = current.st_mode;
-	}
-
-	mode_t OriginalMode() const { return _mode; }
-
-	~MoveResumeDestinationMode()
-	{
-		if (_mode == 0)
-			return;
-		const int error = errno;
-		struct stat current{};
-		if (sdc_fstat(_file, &current) != 0
-				|| ((current.st_mode & 07777) != (_mode & 07777) && sdc_fchmod(_file, _mode) != 0))
-			perror("far2l: restore resumed move destination permissions");
-		errno = error;
-	}
-};
-}
-
 int ShellCopy::ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &SrcData, FARString &strDestName,
 		int Append, int Resume, const std::function<int()> &TakeSource, const struct stat *hardLinkTarget,
 		const FAR_FIND_DATA_EX *resumeTarget)
@@ -4347,11 +4378,8 @@ int ShellCopy::ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &Src
 		}
 #endif
 
-		MoveResumeDestinationMode destinationMode;
-		if (Flags.MOVE && Resume && resumeTarget)
-			destinationMode.MakeWritable(strDestName, *resumeTarget);
 		ResumeBeforeDelete = ShellFileTransfer(SrcName, SrcData, strDestName, writePath, destination.create_new,
-				Append != 0, Resume != 0, CopyBuffer, Flags, ProgressState, TakeSource).Do(destinationMode.OriginalMode());
+				Append != 0, Resume != 0, CopyBuffer, Flags, ProgressState, TakeSource, resumeTarget).Do();
 		if (ProgressState.Progress->Cancelled()) return COPY_CANCEL;
 		return destination.PublishFile(strDestName.GetMB(), Flags.COPYACCESSMODE, Flags.COPYXATTR) ? COPY_SUCCESS : COPY_FAILURE;
 	} catch (ErrnoSaver &) {
