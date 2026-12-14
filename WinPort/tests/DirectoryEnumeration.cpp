@@ -359,6 +359,27 @@ namespace
 		fs::create_directory(directory);
 		Require(!watch->Reset(), "reject the watch when the directory at that path was replaced");
 	}
+
+	void TestHardLinkInReadOnlyDirectory()
+	{
+		Fixture fixture;
+		const auto directory = fixture.path / "protected";
+		const auto source = fixture.path / "source";
+		const auto target = directory / "target";
+		fs::create_directory(directory);
+		WriteFile(source);
+		WriteFile(target);
+		fs::permissions(target, fs::perms::owner_read);
+		struct stat approved{};
+		Require(lstat(target.c_str(), &approved) == 0, "capture the approved hardlink target");
+		const auto readOnly = fs::perms::owner_read | fs::perms::owner_exec;
+		fs::permissions(directory, readOnly);
+		const int result = ReplaceHardLinkNative(source.c_str(), target.c_str(), approved);
+		const auto after = fs::status(directory).permissions();
+		fs::permissions(directory, fs::perms::owner_all);
+		Require(result == 0 && fs::equivalent(source, target), "replace a hardlink in its owned parent");
+		Require(after == readOnly, "restore the parent's original mode after replacing a hardlink");
+	}
 #endif
 
 	void TestReadWithEnd(const fs::path &file)
@@ -410,6 +431,7 @@ int main(int argc, char **argv)
 		TestRename(root);
 #if defined(__linux__) || defined(__APPLE__)
 		TestDirectoryWatch();
+		TestHardLinkInReadOnlyDirectory();
 #endif
 		fs::create_directory(root / "empty");
 		Require(Enumerate(root / "empty", "").end == ERROR_FILE_NOT_FOUND, "empty directory");

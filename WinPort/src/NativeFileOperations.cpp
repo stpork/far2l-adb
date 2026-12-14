@@ -83,8 +83,28 @@ int ReplaceHardLinkNative(const char *source, const char *target, const struct s
 
 	std::string staging = ".far2l-link-";
 	RandomStringAppend(staging, 16, 16, RNDF_LOCASE | RNDF_DIGITS);
-	if (mkdirat(parent, staging.c_str(), 0700) != 0)
-		return -1;
+	struct RestoreDirectoryMode {
+		int fd;
+		mode_t mode;
+		bool changed = false;
+		~RestoreDirectoryMode()
+		{
+			if (changed) {
+				const int error = errno;
+				fchmodat(fd, ".", mode, 0);
+				errno = error;
+			}
+		}
+	} restoreMode{parent, static_cast<mode_t>(parentStat.st_mode & 07777)};
+	if (mkdirat(parent, staging.c_str(), 0700) != 0) {
+		// A confirmed replacement may temporarily grant write access to its owned parent.
+		if (errno != EACCES || parentStat.st_uid != geteuid() || (restoreMode.mode & S_IWUSR)
+				|| (approved.st_mode & S_IWUSR) || fchmodat(parent, ".", restoreMode.mode | S_IWUSR, 0) != 0)
+			return -1;
+		restoreMode.changed = true;
+		if (mkdirat(parent, staging.c_str(), 0700) != 0)
+			return -1;
+	}
 
 	struct stat stageStat{};
 	if (fstatat(parent, staging.c_str(), &stageStat, AT_SYMLINK_NOFOLLOW) != 0)
