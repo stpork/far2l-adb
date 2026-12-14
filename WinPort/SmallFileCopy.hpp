@@ -9,7 +9,7 @@
 #include <sys/stat.h>
 #include <vector>
 
-// Prepares source descriptors or copies into temporary files. The caller handles
+// Prepares source descriptors or copies into unnamed files. The caller handles
 // publication, conflicts, retries and privilege escalation in operation order.
 class SmallFileCopy
 {
@@ -17,7 +17,6 @@ public:
 	static constexpr size_t FileLimit = 64 * 1024;
 	static constexpr size_t BatchLimit = 64;
 	static constexpr int MaxWorkers = 8;
-	static constexpr char TemporaryPrefix[] = ".far2l-copy-";
 
 	struct File
 	{
@@ -41,7 +40,6 @@ public:
 private:
 	struct State;
 	int Limit;
-	bool UnnamedOnly;
 	bool OpenSources = false;
 	std::unique_ptr<State> Data;
 };

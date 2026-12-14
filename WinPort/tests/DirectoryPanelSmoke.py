@@ -87,6 +87,34 @@ def check_move(executable, root, target):
     print(f"cross-volume F6: {len(remaining)} files retained after a read error; retry verified all {len(contents)}")
 
 
+def check_copy_preflight(executable, root):
+    source = root / "source" / "workload"
+    source.mkdir(parents=True)
+    for index in range(10):
+        (source / f"f{index:03}.txt").write_text(f"payload {index}")
+    targets = [root / "destination1", root / "destination2"]
+    for target in targets:
+        target.mkdir()
+    options = ("-set:Language.Main=English", "-set:System.MultiCopy=1", "-set:Interface.CopyShowTotal=1")
+    environment = {"FAR2L_TEST_ENUMERATION_FAIL_DIRECTORY": str(source)}
+    terminal = Terminal(executable, root / "profile", source.parent, targets[0],
+                        "posix-fail-later", options, environment)
+    try:
+        terminal.select_first()
+        terminal.send(b"\x1b[15~")
+        terminal.wait_for(b"Process multiple destinations")
+        previous_reads = terminal.panel_reads(source.parent)
+        terminal.send(b"\x19" + b";".join(os.fsencode(target) for target in targets) + b"\r")
+        terminal.wait_for(b"Cannot read folder contents")
+        terminal.send(b"\r")
+        terminal.wait_panel_refresh(source.parent, previous_reads)
+        if any(list(target.iterdir()) for target in targets):
+            raise RuntimeError("copied files after preflight failed")
+        print("F5 stopped both targets after a preflight read error")
+    finally:
+        terminal.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("far2l", type=pathlib.Path)
@@ -96,6 +124,7 @@ def main():
     os.environ["FAR2L_TEST_PANEL_PROFILE"] = "1"
     with tempfile.TemporaryDirectory(prefix="far2l-panel-") as directory:
         root = pathlib.Path(directory).resolve()
+        check_copy_preflight(executable, root / "preflight")
         if args.move_target:
             with tempfile.TemporaryDirectory(prefix="far2l-move-", dir=args.move_target) as target:
                 check_move(executable, root, pathlib.Path(target).resolve())

@@ -137,7 +137,12 @@ namespace Sudo
 		DIR *d;
 		bt.RecvPOD(d);
 		bt.RecvErrno();
-		struct dirent *de = dirs.Check(d) ? readdir(d) : nullptr;
+		if (!dirs.Check(d)) {
+			bt.SendInt(EBADF);
+			return;
+		}
+		errno = 0;
+		struct dirent *de = readdir(d);
 		if (de) {
 			// It appears that actual size of allocated memory for de
 			// can be less than sizeof(*de), so direct send sometimes

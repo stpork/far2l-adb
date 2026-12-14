@@ -215,8 +215,6 @@ def main():
         else:
             if scenario in staged_failures:
                 os.environ["FAR2L_TEST_SMALL_COPY_FAILURE"] = scenario.removeprefix("staged-")
-                if sys.platform == "darwin":
-                    os.environ["FAR2L_TEST_SMALL_COPY_USE_LINK"] = "1"
             run(executable, scenario, args.background_copy)
 
 
