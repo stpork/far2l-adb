@@ -4044,9 +4044,10 @@ std::optional<VerifiedMoveResume> ShellFileTransfer::Do(bool copyResumeAccessMod
 			&& (_ModeToCreateWith != _SrcData.dwUnixMode || (g_umask & _SrcData.dwUnixMode) != 0);
 	const mode_t requestedMode = _SrcData.dwUnixMode & (0777 | S_ISVTX);
 	if (_EmptyMoveResume) {
+		// No destination was opened or created, so there is nothing to undo.
+		_Done = true;
 		if (copyResumeAccessMode && copyAccessMode && (_EmptyMoveResume->Target.st_mode & 07777) != requestedMode)
 			throw ErrnoSaver(EACCES);
-		_Done = true;
 		return std::move(_EmptyMoveResume);
 	}
 	_ProgressState.Progress->SetProgressValue(0, 0);
