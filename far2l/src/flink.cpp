@@ -111,9 +111,8 @@ int ReplaceHardLink(const wchar_t *existingName, const wchar_t *newName, const s
 	struct stat parentStat{};
 	if (fstat(parent, &parentStat) != 0)
 		return 0;
-	// Keep the staging name in a directory that other users cannot replace entries in.
 	if ((parentStat.st_uid != 0 && parentStat.st_uid != geteuid())
-			|| ((parentStat.st_mode & (S_IWGRP | S_IWOTH)) && !(parentStat.st_mode & S_ISVTX))) {
+			|| ((parentStat.st_mode & S_IWOTH) && !(parentStat.st_mode & S_ISVTX))) {
 		errno = EPERM;
 		return 0;
 	}
@@ -136,13 +135,31 @@ int ReplaceHardLink(const wchar_t *existingName, const wchar_t *newName, const s
 	if (mkdirat(parent, staging.c_str(), 0700) != 0)
 		return 0;
 
+	struct stat stageStat{};
+	if (fstatat(parent, staging.c_str(), &stageStat, AT_SYMLINK_NOFOLLOW) != 0)
+		return 0;
+	if (!S_ISDIR(stageStat.st_mode) || stageStat.st_uid != geteuid() || (stageStat.st_mode & 0077)) {
+		errno = EPERM;
+		return 0;
+	}
+
+	const auto sameStage = [&stageStat](const struct stat &current) {
+		return current.st_dev == stageStat.st_dev && current.st_ino == stageStat.st_ino;
+	};
 	const FDScope temporary(openat(parent, staging.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-	const bool result = temporary.Valid() && linkat(AT_FDCWD, source.c_str(), temporary, "item", 0) == 0
-			&& stillApproved() && renameat(temporary, "item", parent, name) == 0;
+	struct stat currentStage{};
+	bool ours = temporary.Valid() && fstat(temporary, &currentStage) == 0;
+	if (ours && !sameStage(currentStage)) {
+		errno = EBUSY;
+		ours = false;
+	}
+	const bool linked = ours && linkat(AT_FDCWD, source.c_str(), temporary, "item", 0) == 0;
+	const bool result = linked && stillApproved() && renameat(temporary, "item", parent, name) == 0;
 	const int error = errno;
-	if (temporary.Valid())
+	if (linked)
 		unlinkat(temporary, "item", 0);
-	unlinkat(parent, staging.c_str(), AT_REMOVEDIR);
+	if (fstatat(parent, staging.c_str(), &currentStage, AT_SYMLINK_NOFOLLOW) == 0 && sameStage(currentStage))
+		unlinkat(parent, staging.c_str(), AT_REMOVEDIR);
 	errno = error;
 	return result;
 }
