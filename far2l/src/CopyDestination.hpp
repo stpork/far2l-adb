@@ -30,13 +30,20 @@ public:
 		}
 	}
 
-	bool Prepare(const std::string &source, const std::string &destination, bool in_place)
+	bool Prepare(const std::string &source, const std::string &destination, bool in_place,
+			const struct stat *approved = nullptr)
 	{
 		struct stat dst{};
 		if (sdc_lstat(destination.c_str(), &dst) != 0) {
-			if (errno != ENOENT || in_place) return false;
+			if (errno != ENOENT || in_place || approved) return false;
 			create_new = true;
 			return true;
+		}
+
+		if (approved && (dst.st_dev != approved->st_dev || dst.st_ino != approved->st_ino
+				|| (dst.st_mode & S_IFMT) != (approved->st_mode & S_IFMT))) {
+			errno = EEXIST;
+			return false;
 		}
 
 		struct stat src{}, followed = dst;

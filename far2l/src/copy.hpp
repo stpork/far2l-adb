@@ -263,7 +263,8 @@ class ShellCopy
 			FARString &strDest, int KeepPathPos, int Rename, const std::function<int()> &TakeSource);
 
 	int ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &SrcData, FARString &strDestName,
-			int Append, int Resume, const std::function<int()> &TakeSource, mode_t resumeMode = 0);
+			int Append, int Resume, const std::function<int()> &TakeSource, const struct stat *hardLinkTarget,
+			mode_t resumeMode = 0);
 
 	int DeleteAfterMove(const wchar_t *Name, DWORD Attr);
 	void SetDestDizPath(const wchar_t *DestPath);
