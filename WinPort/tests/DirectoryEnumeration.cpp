@@ -63,6 +63,18 @@ namespace
 		return (uint64_t(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
 	}
 
+	void TestFileTimeConversion()
+	{
+		for (const timespec value : {timespec{1700000000, 123456700}, timespec{-1, 999999900}}) {
+			FILETIME wire{};
+			WINPORT(FileTime_UnixToWin32)(value, &wire);
+			timespec roundTrip{};
+			WINPORT(FileTime_Win32ToUnix)(&wire, &roundTrip);
+			Require(roundTrip.tv_sec == value.tv_sec && roundTrip.tv_nsec == value.tv_nsec,
+					"FILETIME round trip");
+		}
+	}
+
 	struct Result
 	{
 		std::map<std::wstring, std::array<uint64_t, 13>> entries;
@@ -353,6 +365,7 @@ int main(int argc, char **argv)
 		TestIndependentReads(concurrencyFixture.path, false);
 		TestSharedCursor(concurrencyFixture.path);
 		TestCollationPrefixes();
+		TestFileTimeConversion();
 		TestRename(root);
 		fs::create_directory(root / "empty");
 		Require(Enumerate(root / "empty", "").end == ERROR_FILE_NOT_FOUND, "empty directory");
