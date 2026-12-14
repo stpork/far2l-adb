@@ -64,7 +64,8 @@ def run(executable, scenario):
         right.mkdir()
         selected = scenario == "selected"
         source, target = (left, right) if selected else (left / "workload", right / "workload")
-        queued_replacement = scenario in ("replace-queued-source", "replace-queued-with-link")
+        directory_link = scenario == "replace-queued-with-directory-link"
+        queued_replacement = directory_link or scenario in ("replace-queued-source", "replace-queued-with-link")
         make_files(source, 16 if queued_replacement else 160)
         if scenario == "nested":
             make_files(source / "alpha", 16, 200)
@@ -85,7 +86,7 @@ def run(executable, scenario):
             skipped = manifest(target)
 
         options = ["-set:Language.Main=English", "-set:System.SmallCopyWorkers=4",
-                   "-set:Confirmations.Esc=0", "-set:System.HowCopySymlink=0"]
+                   "-set:Confirmations.Esc=0", f"-set:System.HowCopySymlink={2 if directory_link else 0}"]
         release = root / "release-publication"
         late_conflict = scenario == "overwrite" or queued_replacement
         revalidate_stage = scenario == "replace-staged-source"
@@ -139,10 +140,14 @@ def run(executable, scenario):
                     source_file = source / filename
                     old = source_file.stat()
                     replacement = root / "replacement"
-                    if scenario == "replace-queued-with-link":
+                    if directory_link or scenario == "replace-queued-with-link":
                         referent = root / "referent"
-                        referent.write_bytes(b"symlink contents")
-                        replacement.symlink_to(referent)
+                        if directory_link:
+                            referent.mkdir()
+                            (referent / "nested").write_bytes(b"symlink directory contents")
+                        else:
+                            referent.write_bytes(b"symlink contents")
+                        replacement.symlink_to(referent, target_is_directory=directory_link)
                     else:
                         replacement.write_bytes(os.urandom(old.st_size))
                         replacement.chmod(stat.S_IMODE(old.st_mode))
@@ -151,6 +156,15 @@ def run(executable, scenario):
                     original = manifest(source)
                     expected = original.copy()
                 terminal.send(b"s" if scenario == "skip" else b"o")
+                if directory_link:
+                    terminal.wait_for(b"Cannot copy")
+                    terminal.send(b"\r")
+                    terminal.wait_panel_refresh(left, previous_reads)
+                    copied_link = target / queued_name
+                    if copied_link.exists() or copied_link.is_symlink():
+                        raise RuntimeError("directory symlink was unexpectedly copied without scanning")
+                    print("F5 rejected a queued directory symlink requiring traversal")
+                    return
             elif scenario == "cancel":
                 if not any(target.glob("f*.dat")):
                     raise RuntimeError("no files were published before the second batch")
@@ -192,7 +206,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("far2l", type=pathlib.Path)
     scenarios = ("integrity", "nested", "selected", "skip", "overwrite", "replace-source",
-                 "replace-queued-source", "replace-queued-with-link", "cancel")
+                 "replace-queued-source", "replace-queued-with-link", "replace-queued-with-directory-link", "cancel")
     staged_failures = ("staged-write", "staged-close")
     linux_cases = (*staged_failures, "replace-staged-source")
     parser.add_argument("--scenario", choices=scenarios + linux_cases)

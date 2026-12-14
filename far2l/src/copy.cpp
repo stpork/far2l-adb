@@ -74,6 +74,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "wakeful.hpp"
 #include "NativeFileOperations.hpp"
 #include "SmallFileCopy.hpp"
+#include <ScopeHelpers.h>
 #include <utility>
 #include <unistd.h>
 #include <algorithm>
@@ -1745,9 +1746,9 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 			}
 			FAR_FIND_DATA_EX current;
 			current.Clear();
-			if (!apiGetFindDataForExactPathName(item.Source, current)
-					|| (current.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
-							== FILE_ATTRIBUTE_DIRECTORY) {
+			const bool sourceFound = apiGetFindDataForExactPathName(item.Source, current);
+			const auto attr = current.dwFileAttributes;
+			if (!sourceFound || ((attr & FILE_ATTRIBUTE_DIRECTORY) && !CopyAsSymlink(item.Source, item.Destination, attr))) {
 				Message(Flags.ErrorMessageFlags, 1, Msg::Error, Msg::CannotCopy, item.Source, Msg::Ok);
 				success = false;
 				break;
@@ -2326,6 +2327,14 @@ COPY_CODES ShellCopy::ShellCopyOneFile(const wchar_t *Src, const FAR_FIND_DATA_E
 	}
 }
 
+bool ShellCopy::CopyAsSymlink(const wchar_t *source, const wchar_t *destination, DWORD attributes)
+{
+	return RPT == RP_EXACTCOPY && (attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+			&& ((attributes & FILE_ATTRIBUTE_BROKEN) || (Flags.SYMLINK != COPY_SYMLINK_ASFILE
+					&& (Flags.SYMLINK != COPY_SYMLINK_SMART || IsSymlinkTargetAlsoCopied(source)
+							|| InSameDirectory(source, destination))));
+}
+
 COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND_DATA_EX &SrcData,
 		FARString &strDest, int KeepPathPos, int Rename, const std::function<int()> &TakeSource)
 {
@@ -2405,12 +2414,7 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 	CP->SetProgressValue(0, 0);
 	CP->SetNames(Src, strDestPath);
 
-	const bool copy_sym_link = (RPT == RP_EXACTCOPY
-			&& (SrcData.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-			&& ((SrcData.dwFileAttributes & FILE_ATTRIBUTE_BROKEN) != 0
-					|| (Flags.SYMLINK != COPY_SYMLINK_ASFILE
-							&& (Flags.SYMLINK != COPY_SYMLINK_SMART || IsSymlinkTargetAlsoCopied(Src)
-									|| InSameDirectory(Src, strDestPath)))));
+	const bool copy_sym_link = CopyAsSymlink(Src, strDestPath, SrcData.dwFileAttributes);
 
 	if ((SrcData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 || copy_sym_link) {
 		if (!Rename)
@@ -2582,7 +2586,7 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 			} else {
 				do {
 					CopyCode = ShellCopyFile(Src, SrcData, strDestPath, Append, Resume, TakeSource,
-							approvedHardLinkTarget ? &*approvedHardLinkTarget : nullptr, DestData.dwUnixMode);
+							approvedHardLinkTarget ? &*approvedHardLinkTarget : nullptr, &DestData);
 				} while (CopyCode == COPY_RETRY);
 
 				switch (CopyCode) {
@@ -2620,7 +2624,7 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 		} else {
 			do {
 				CopyCode = ShellCopyFile(Src, SrcData, strDestPath, Append, Resume, TakeSource,
-						approvedHardLinkTarget ? &*approvedHardLinkTarget : nullptr, DestData.dwUnixMode);
+						approvedHardLinkTarget ? &*approvedHardLinkTarget : nullptr, &DestData);
 			} while (CopyCode == COPY_RETRY);
 
 			if (!(Flags.MOVE && Resume) && (Append || Resume) && DestData.dwUnixMode != 0
@@ -2968,7 +2972,7 @@ ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA
 			throw ErSr;
 		}
 		if (verify_move_resume)
-			VerifyMoveResume(_AppendPos);
+			_ResumeModeToRestore = VerifyMoveResume(_AppendPos).st_mode;
 	} else if (SrcData.nFileSize > (uint64_t)_CopyBuffer.Size && !_Flags.SPARSEFILES && !_Flags.USECOW) {
 		_DestFile.AllocationHint(SrcData.nFileSize);
 	}
@@ -3011,7 +3015,8 @@ ShellFileTransfer::~ShellFileTransfer()
 
 std::optional<VerifiedMoveResume> ShellFileTransfer::Do(mode_t resumeMode)
 {
-	_ResumeModeToRestore = _MoveResumeSource ? resumeMode : 0;
+	if (_MoveResumeSource && resumeMode)
+		_ResumeModeToRestore = resumeMode;
 	CP->SetProgressValue(0, 0);
 
 	for (;;) {
@@ -3078,9 +3083,14 @@ std::optional<VerifiedMoveResume> ShellFileTransfer::Do(mode_t resumeMode)
 
 	std::optional<VerifiedMoveResume> verified;
 	if (_MoveResumeSource) {
-		if (_ResumeModeToRestore && !_DestFile.Chmod(_ResumeModeToRestore))
-			throw ErrnoSaver();
-		_ResumeModeToRestore = 0;
+		if (_ResumeModeToRestore) {
+			struct stat current{};
+			if (sdc_fstat(_DestFile.Descriptor(), &current) != 0
+					|| ((current.st_mode & 07777) != (_ResumeModeToRestore & 07777)
+							&& !_DestFile.Chmod(_ResumeModeToRestore)))
+				throw ErrnoSaver();
+			_ResumeModeToRestore = 0;
+		}
 		const auto target = VerifyMoveResume(_MoveResumeSource->st_size);
 		FARString destination;
 		ConvertNameToFull(_strDestName, destination);
@@ -3308,9 +3318,51 @@ static dev_t GetRDev(FARString SrcName)
     return 0;
 }
 
+namespace
+{
+class MoveResumeDestinationMode
+{
+	FDScope _file;
+	mode_t _mode = 0;
+
+public:
+	void MakeWritable(const FARString &path, const FAR_FIND_DATA_EX &approved)
+	{
+		if (!S_ISREG(approved.dwUnixMode) || (approved.dwUnixMode & S_IWUSR))
+			return;
+		_file = sdc_open(path.GetMB().c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+		struct stat current{};
+		if (!_file.Valid() || sdc_fstat(_file, &current) != 0)
+			throw ErrnoSaver();
+		if (!S_ISREG(current.st_mode) || static_cast<uint64_t>(current.st_dev) != approved.UnixDevice
+				|| static_cast<uint64_t>(current.st_ino) != approved.UnixNode)
+			throw ErrnoSaver(EBUSY);
+		if (current.st_mode & S_IWUSR)
+			return;
+		if (sdc_fchmod(_file, current.st_mode | S_IWUSR) != 0)
+			throw ErrnoSaver();
+		_mode = current.st_mode;
+	}
+
+	mode_t OriginalMode() const { return _mode; }
+
+	~MoveResumeDestinationMode()
+	{
+		if (_mode == 0)
+			return;
+		const int error = errno;
+		struct stat current{};
+		if (sdc_fstat(_file, &current) != 0
+				|| ((current.st_mode & 07777) != (_mode & 07777) && sdc_fchmod(_file, _mode) != 0))
+			perror("far2l: restore resumed move destination permissions");
+		errno = error;
+	}
+};
+}
+
 int ShellCopy::ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &SrcData, FARString &strDestName,
 		int Append, int Resume, const std::function<int()> &TakeSource, const struct stat *hardLinkTarget,
-		mode_t resumeMode)
+		const FAR_FIND_DATA_EX *resumeTarget)
 {
 	OrigScrX = ScrX;
 	OrigScrY = ScrY;
@@ -3366,8 +3418,11 @@ int ShellCopy::ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &Src
 		}
 #endif
 
+		MoveResumeDestinationMode destinationMode;
+		if (Flags.MOVE && Resume && resumeTarget)
+			destinationMode.MakeWritable(strDestName, *resumeTarget);
 		ResumeBeforeDelete = ShellFileTransfer(SrcName, SrcData, strDestName, Append != 0, Resume != 0,
-				CopyBuffer, Flags, TakeSource).Do(resumeMode);
+				CopyBuffer, Flags, TakeSource).Do(destinationMode.OriginalMode());
 		return CP->Cancelled() ? COPY_CANCEL : COPY_SUCCESS;
 	} catch (ErrnoSaver &ErSr) {
 		_localLastError = ErSr.Get();
@@ -3749,6 +3804,7 @@ int ShellCopy::AskOverwrite(const FAR_FIND_DATA_EX &SrcData, const wchar_t *SrcN
 #if defined(__APPLE__) || defined(__linux__)
 				&& !(Flags.LINK && RPT == RP_HARDLINK)
 #endif
+				&& !(Flags.MOVE && Resume)
 				&& (DestAttr & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)))
 			apiMakeWritable(DestName);
 	}

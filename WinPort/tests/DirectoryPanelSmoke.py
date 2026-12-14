@@ -184,16 +184,19 @@ def check_copy_through_parent(executable, root, missing=False):
         terminal.close()
 
 
-def check_resumed_move(executable, root, target, replace, write_only=False):
+def check_resumed_move(executable, root, target, replace, write_only=False, bad_prefix=False):
     source = root / "source"
     source.mkdir(parents=True)
     item, destination = source / "file.dat", target / "file.dat"
     original = b"matching prefix" + bytes(range(256)) * 300
     item.write_bytes(original)
     item.chmod(0o400)
-    destination.write_bytes(b"" if write_only else b"matching prefix")
+    prefix = b"wrong prefix" if bad_prefix else b"matching prefix"
+    destination.write_bytes(b"" if write_only else prefix)
     if write_only:
         destination.chmod(0o200)
+    elif bad_prefix:
+        destination.chmod(0o444)
     options = ("-set:Language.Main=English", "-set:System.HowCopySymlink=0", "-set:System.UseCOW=0",
                "-set:System.SudoEnabled=0", "-set:Confirmations.RO=1")
     terminal = Terminal(executable, root / "profile", source, target, None, options)
@@ -204,7 +207,19 @@ def check_resumed_move(executable, root, target, replace, write_only=False):
         previous_reads = terminal.panel_reads(source)
         terminal.send(b"\r")
         row, column = wait_position(terminal, b"esume")
+        terminal.output.clear()
         click(terminal, column, row)
+        if bad_prefix:
+            terminal.wait_for(b"The file is read only", b"{ Resume }")
+            terminal.send(b"\r")
+            terminal.wait_for(b"Cannot move")
+            terminal.send(b"\x1b")
+            terminal.wait_panel_refresh(source, previous_reads)
+            if (item.read_bytes() != original or destination.read_bytes() != prefix
+                    or destination.stat().st_mode & 0o777 != 0o444):
+                raise RuntimeError("rejected F6 resume changed the read-only destination")
+            print("F6 preserved the read-only destination after rejecting a mismatched prefix")
+            return
         if write_only:
             terminal.wait_for(b"Cannot move")
             terminal.send(b"\x1b")
@@ -287,6 +302,9 @@ def main():
             for index, replace in enumerate((None, "source", "destination")):
                 with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
                     check_resumed_move(executable, root / f"rprobe-{index}", pathlib.Path(target).resolve(), replace)
+            with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
+                check_resumed_move(executable, root / "rprobe-bad-prefix", pathlib.Path(target).resolve(),
+                                   None, bad_prefix=True)
             if sys.platform.startswith("linux"):
                 with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
                     check_resumed_move(executable, root / "rprobe-write-only", pathlib.Path(target).resolve(),
