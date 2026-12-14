@@ -261,12 +261,13 @@ class ShellCopy
 	COPY_CODES CopyFileTree(const wchar_t *Dest);
 	COPY_CODES ShellCopyOneFile(const wchar_t *Src, const FAR_FIND_DATA_EX &SrcData, FARString &strDest,
 			int KeepPathPos, int Rename, const std::function<int()> &TakeSource = {});
+	bool CopyAsSymlink(const wchar_t *source, const wchar_t *destination, DWORD attributes);
 	COPY_CODES ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND_DATA_EX &SrcData,
 			FARString &strDest, int KeepPathPos, int Rename, const std::function<int()> &TakeSource);
 
 	int ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &SrcData, FARString &strDestName,
 			int Append, int Resume, const std::function<int()> &TakeSource, const struct stat *hardLinkTarget,
-			mode_t resumeMode = 0);
+			const FAR_FIND_DATA_EX *resumeTarget = nullptr);
 
 	int DeleteAfterMove(const wchar_t *Name, DWORD Attr);
 	void SetDestDizPath(const wchar_t *DestPath);
