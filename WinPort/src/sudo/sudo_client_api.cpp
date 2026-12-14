@@ -447,8 +447,10 @@ extern "C" __attribute__ ((visibility("default"))) struct dirent *sdc_readdir(DI
 		if (err==0) {
 			ct.RecvPOD(sudo_client_dirent);
 			return &sudo_client_dirent;
-		} else
-			errno = err;
+		} else {
+			// The protocol reserves zero for a record and -1 for clean EOF.
+			errno = err == -1 ? 0 : err;
+		}
 	} catch(std::exception &e) {
 		fprintf(stderr, "sudo_client: readdir(%p -> %p) - error %s\n", dir, remote_dir, e.what());
 		errno = EIO;

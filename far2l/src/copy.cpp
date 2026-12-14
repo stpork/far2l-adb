@@ -1602,7 +1602,7 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 
 		// ! Не сканируем каталоги при создании линков
 		if (ShowTotalCopySize && !Flags.LINK && !CalcTotalSize())
-			return COPY_FAILURE;
+			return COPY_CANCEL;
 	} else {
 		CurCopiedSize = 0;
 	}
@@ -1733,8 +1733,7 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 		const std::string &destinationBytes = destination.GetMB();
 		const char *slash = strrchr(destinationBytes.c_str(), '/');
 		const char *name = slash ? slash + 1 : destinationBytes.c_str();
-		if (!*name || strncasecmp(name, SmallFileCopy::TemporaryPrefix,
-				sizeof(SmallFileCopy::TemporaryPrefix) - 1) == 0)
+		if (!*name)
 			return COPY_FAILURE;
 		if ((batchDirectory != directory || jobs.size() == SmallFileCopy::BatchLimit) && !flushSmallCopies())
 			return COPY_CANCEL;
@@ -2705,24 +2704,31 @@ static bool SameFileVersion(const struct stat &a, const struct stat &b)
 
 void ShellFileTransfer::VerifyMoveResumePrefix()
 {
+	struct stat source{}, target{};
+	if (sdc_fstat(_SrcFile.Descriptor(), &source) != 0 || sdc_fstat(_DestFile.Descriptor(), &target) != 0)
+		throw ErrnoSaver();
+
+	if (!S_ISREG(source.st_mode) || !S_ISREG(target.st_mode)
+			|| (source.st_dev == target.st_dev && source.st_ino == target.st_ino)
+			|| target.st_size != _AppendPos || _AppendPos < 0 || _AppendPos > source.st_size
+			|| static_cast<uint64_t>(source.st_size) != _SrcData.nFileSize)
+		throw ErrnoSaver(EINVAL);
+
+	if (_AppendPos == 0) {
+		_MoveResumeSource = source;
+		return;
+	}
+
 	// Use a buffered reader even if the destination was opened for direct I/O.
 	File prefix;
 	if (!prefix.Open(_strDestName, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
 				OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN))
 		throw ErrnoSaver();
-
-	struct stat source{}, target{}, reader{};
-	if (sdc_fstat(_SrcFile.Descriptor(), &source) != 0
-			|| sdc_fstat(_DestFile.Descriptor(), &target) != 0
-			|| sdc_fstat(prefix.Descriptor(), &reader) != 0)
+	struct stat reader{};
+	if (sdc_fstat(prefix.Descriptor(), &reader) != 0)
 		throw ErrnoSaver();
-
-	if (!S_ISREG(source.st_mode) || !S_ISREG(target.st_mode)
-			|| !SameFileVersion(target, reader)
-			|| (source.st_dev == target.st_dev && source.st_ino == target.st_ino)
-			|| target.st_size != _AppendPos || _AppendPos < 0 || _AppendPos > source.st_size
-			|| static_cast<uint64_t>(source.st_size) != _SrcData.nFileSize)
-		throw ErrnoSaver(EINVAL);
+	if (!SameFileVersion(target, reader))
+		throw ErrnoSaver(EIO);
 
 	std::vector<char> target_bytes(std::min<int64_t>(_AppendPos, COPY_PIECE_MINIMAL));
 	for (int64_t left = _AppendPos; left > 0;) {
@@ -3109,11 +3115,11 @@ DWORD ShellFileTransfer::PieceCopy()
 			likely we have written bit more due to no_buffering requires aligned io
 			move backward and correct file size
 		*/
-		if (!_DestFile.SetPointer((INT64)BytesRead - (INT64)WriteSize, nullptr, FILE_CURRENT))
+		if (!_DestFile.SetPointer((INT64)BytesRead - (INT64)BytesWritten, nullptr, FILE_CURRENT))
 			throw ErrnoSaver();
 		if (!_DestFile.SetEnd())
 			throw ErrnoSaver();
-		_SourceAtEnd = atEnd;
+		_SourceAtEnd = atEnd && !_Flags.MOVE;
 		return BytesRead;
 	}
 
@@ -3121,7 +3127,7 @@ DWORD ShellFileTransfer::PieceCopy()
 		if (!_SrcFile.SetPointer((INT64)BytesWritten - (INT64)BytesRead, nullptr, FILE_CURRENT))
 			throw ErrnoSaver();
 	} else
-		_SourceAtEnd = atEnd;
+		_SourceAtEnd = atEnd && !_Flags.MOVE;
 
 	return BytesWritten;
 }
