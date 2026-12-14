@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise selection restore, recursive attributes, and trash through far2l's TTY."""
+"""Exercise file operations through far2l's TTY."""
 
 import argparse
 from contextlib import contextmanager
@@ -42,6 +42,31 @@ def wait_position(terminal, label, occurrences=1):
 
 def click(terminal, x, y):
     terminal.send(f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m".encode())
+
+
+def check_mkdir(executable, root, source, target):
+    (target / "subdir").mkdir()
+    (source / "jump").symlink_to(target / "subdir", target_is_directory=True)
+    (source / "exists").mkdir()
+    with panel(executable, root, source, target, ("-set:System.MultiMakeDir=1",)) as terminal:
+        previous_reads = terminal.panel_reads(source)
+        terminal.send(b"\x1b[18~")
+        terminal.wait_for(b"Make folder")
+        terminal.send(b"jump/../created;new/deep/leaf;exists;more/end\r")
+        terminal.wait_for(b"Cannot create the folder", b"exists")
+        terminal.send(b"\r")
+        terminal.wait_panel_refresh(source, previous_reads)
+        terminal.send(b"\x1b[18~")
+        terminal.wait_for(b"Make folder")
+        terminal.send(b"\x19cancelled\x1b")  # Ctrl+Y clears the history entry, then Escape cancels.
+        terminal.drain(0.1)
+
+    expected = [target / "created", source / "new/deep/leaf", source / "exists", source / "more/end"]
+    if not all(path.is_dir() for path in expected):
+        raise RuntimeError("F7 missed a directory before or after a conflict")
+    if (source / "created").exists() or (source / "cancelled").exists():
+        raise RuntimeError("F7 changed path resolution or created a cancelled directory")
+    print("F7 resolved a symlink parent, created missing ancestors, and kept processing after a conflict")
 
 
 def check_refresh(executable, root, source, target):
@@ -204,7 +229,7 @@ def main():
     args = parser.parse_args()
     executable = str(args.far2l.resolve(strict=True))
     os.environ["FAR2L_TEST_PANEL_PROFILE"] = "1"
-    for scenario in (check_refresh, check_recursive_mode, check_time, check_blank_times,
+    for scenario in (check_mkdir, check_refresh, check_recursive_mode, check_time, check_blank_times,
                      check_delete_links, check_trash):
         for replace in ((False, True) if scenario == check_trash else (None,)):
             with tempfile.TemporaryDirectory(prefix="far2l-ops-") as work:
