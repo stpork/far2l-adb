@@ -33,6 +33,12 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "headers.hpp"
 
+#if defined(__APPLE__) || defined(__linux__)
+#include <RandomString.h>
+#include <ScopeHelpers.h>
+#include <fcntl.h>
+#endif
+
 #include "copy.hpp"
 #include "flink.hpp"
 #include "cddrv.hpp"
@@ -56,7 +62,6 @@ int WINAPI GetNumberOfLinks(const wchar_t *Name)
 
 static std::string SymName(const wchar_t *ExistingName, const wchar_t *NewName)
 {
-	fprintf(stderr, "SymTarget('%ls', '%ls')\n", ExistingName, NewName);
 	std::string out(Wide2MB(NewName));
 	if (!out.empty() && out[out.size() - 1] == GOOD_SLASH) {
 		const wchar_t *slash = wcsrchr(ExistingName, GOOD_SLASH);
@@ -90,6 +95,58 @@ int WINAPI MkHardLink(const wchar_t *ExistingName, const wchar_t *NewName)
 
 	return 1;
 }
+
+#if defined(__APPLE__) || defined(__linux__)
+int ReplaceHardLink(const wchar_t *existingName, const wchar_t *newName, const struct stat &approved)
+{
+	const std::string source = SymSubject(existingName);
+	const std::string destination = SymName(existingName, newName);
+	const auto slash = destination.rfind(GOOD_SLASH);
+	const auto directory = slash == std::string::npos ? "." : destination.substr(0, slash + 1);
+	const char *name = destination.c_str() + (slash == std::string::npos ? 0 : slash + 1);
+	const FDScope parent(open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+	if (!parent.Valid())
+		return 0;
+
+	struct stat parentStat{};
+	if (fstat(parent, &parentStat) != 0)
+		return 0;
+	// Keep the staging name in a directory that other users cannot replace entries in.
+	if ((parentStat.st_uid != 0 && parentStat.st_uid != geteuid())
+			|| ((parentStat.st_mode & (S_IWGRP | S_IWOTH)) && !(parentStat.st_mode & S_ISVTX))) {
+		errno = EPERM;
+		return 0;
+	}
+
+	const auto stillApproved = [&] {
+		struct stat current{};
+		if (fstatat(parent, name, &current, AT_SYMLINK_NOFOLLOW) != 0)
+			return false;
+		if (current.st_dev == approved.st_dev && current.st_ino == approved.st_ino
+				&& (current.st_mode & S_IFMT) == (approved.st_mode & S_IFMT))
+			return true;
+		errno = EEXIST;
+		return false;
+	};
+	if (!stillApproved())
+		return 0;
+
+	std::string staging = ".far2l-link-";
+	RandomStringAppend(staging, 16, 16, RNDF_LOCASE | RNDF_DIGITS);
+	if (mkdirat(parent, staging.c_str(), 0700) != 0)
+		return 0;
+
+	const FDScope temporary(openat(parent, staging.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+	const bool result = temporary.Valid() && linkat(AT_FDCWD, source.c_str(), temporary, "item", 0) == 0
+			&& stillApproved() && renameat(temporary, "item", parent, name) == 0;
+	const int error = errno;
+	if (temporary.Valid())
+		unlinkat(temporary, "item", 0);
+	unlinkat(parent, staging.c_str(), AT_REMOVEDIR);
+	errno = error;
+	return result;
+}
+#endif
 
 int WINAPI
 MkSymLink(const wchar_t *ExistingName, const wchar_t *NewName, ReparsePointTypes LinkType, bool CanShowMsg)
