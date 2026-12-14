@@ -56,7 +56,6 @@ int WINAPI GetNumberOfLinks(const wchar_t *Name)
 
 static std::string SymName(const wchar_t *ExistingName, const wchar_t *NewName)
 {
-	fprintf(stderr, "SymTarget('%ls', '%ls')\n", ExistingName, NewName);
 	std::string out(Wide2MB(NewName));
 	if (!out.empty() && out[out.size() - 1] == GOOD_SLASH) {
 		const wchar_t *slash = wcsrchr(ExistingName, GOOD_SLASH);
