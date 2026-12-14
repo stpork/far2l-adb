@@ -72,8 +72,12 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "DlgGuid.hpp"
 #include "console.hpp"
 #include "wakeful.hpp"
+#include "NativeFileOperations.hpp"
+#include "SmallFileCopy.hpp"
 #include <unistd.h>
 #include <algorithm>
+#include <cstring>
+#include <limits>
 
 #if defined(__APPLE__)
 #include <AvailabilityMacros.h>
@@ -216,6 +220,7 @@ public:
 	CopyProgress(bool Move, bool Total, bool Time);
 	void CreateBackground();
 	bool Cancelled() { return IsCancelled; }
+	bool PollCancel() { Flush(); return IsCancelled; }
 	void SetScanName(const wchar_t *Name);
 	void SetNames(const wchar_t *Src, const wchar_t *Dst);
 	void SetProgressValue(UINT64 CompletedSize, UINT64 TotalSize)
@@ -1100,8 +1105,9 @@ ShellCopy::ShellCopy(Panel *SrcPanel,		// исходная панель (акт�
 		return;
 	}
 
-	if ((Opt.Diz.UpdateMode == DIZ_UPDATE_IF_DISPLAYED && SrcPanel->IsDizDisplayed())
-			|| Opt.Diz.UpdateMode == DIZ_UPDATE_ALWAYS) {
+	UpdateDiz = (Opt.Diz.UpdateMode == DIZ_UPDATE_IF_DISPLAYED && SrcPanel->IsDizDisplayed())
+			|| Opt.Diz.UpdateMode == DIZ_UPDATE_ALWAYS;
+	if (UpdateDiz) {
 		CtrlObject->Cp()->LeftPanel->ReadDiz();
 		CtrlObject->Cp()->RightPanel->ReadDiz();
 	}
@@ -1143,6 +1149,7 @@ ShellCopy::ShellCopy(Panel *SrcPanel,		// исходная панель (акт�
 			TotalFiles = 0;
 			TotalCopySize = TotalCopiedSize = TotalSkippedSize = 0;
 			ProgressUpdateTime = 0;
+			CopyTotalsCalculated = false;
 
 			// Запомним время начала
 			if (ShowCopyTime) {
@@ -1496,6 +1503,83 @@ ShellCopy::~ShellCopy()
 	}
 }
 
+std::optional<COPY_CODES> ShellCopy::TryRenameDirectory(const wchar_t *destination)
+{
+	if (!Flags.MOVE || Flags.LINK || RPT != RP_EXACTCOPY || UseFilter || UpdateDiz
+			|| Flags.SYMLINK != COPY_SYMLINK_ASIS || Flags.ONLYNEWERFILES || (OvrMode != -1 && OvrMode != 1)
+			|| CountTarget != 1 || SrcPanelMode != NORMAL_PANEL || DestPanelMode != NORMAL_PANEL
+			|| wcspbrk(destination, L"*?"))
+		return {};
+
+	FARString selected;
+	if (SrcPanel->GetSelCount() != 1)
+		return {};
+	DWORD attr;
+	SrcPanel->GetSelNameCompat(nullptr, attr);
+	if (!SrcPanel->GetSelNameCompat(&selected, attr))
+		return {};
+	if (selected.IsEmpty() || TestParentFolderName(PointToName(selected)))
+		return {};
+
+	FARString source;
+	ConvertNameToFull(selected, source);
+	FARString target;
+	ConvertNameToFull(destination, target);
+	if (!IsLocalPath(source) || !IsLocalPath(target) || CmpNames(source, target))
+		return {};
+
+	struct stat targetStat{};
+	if (lstat(target.GetMB().c_str(), &targetStat) == 0) {
+		if (!S_ISDIR(targetStat.st_mode))
+			return {};
+		AddEndSlash(target);
+		target+= PointToName(source);
+		if (CmpNames(source, target))
+			return {};
+	} else if (errno != ENOENT || IsSlash(destination[wcslen(destination) - 1])) {
+		// The existing path resolves unusual destinations and creates parents.
+		return {};
+	}
+
+	struct stat sourceStat{};
+	if (lstat(source.GetMB().c_str(), &sourceStat) != 0 || !S_ISDIR(sourceStat.st_mode))
+		return {};
+	if (CP->PollCancel())
+		return COPY_CANCEL;
+
+	if (RenameNoReplace(source.GetMB().c_str(), target.GetMB().c_str()) != 0) {
+		const int error = errno;
+		struct stat current{};
+		if (lstat(source.GetMB().c_str(), &current) == 0 && current.st_dev == sourceStat.st_dev
+				&& current.st_ino == sourceStat.st_ino && S_ISDIR(current.st_mode))
+			return {};
+
+		// A failed rename can have an ambiguous outcome on a network mount.
+		// Do not copy or retry when the source has disappeared or changed.
+		errno = error;
+		Message(Flags.ErrorMessageFlags, 1, Msg::Error, Msg::CopyCannotRenameFolder, source, Msg::Ok);
+		return COPY_CANCEL;
+	}
+
+	FARString sourceParent = source, targetParent = target;
+	CutToSlash(sourceParent);
+	CutToSlash(targetParent);
+	strCopiedName.Clear();
+	strRenamedName.Clear();
+	if (CmpNames(sourceParent, targetParent))
+		strRenamedName = PointToName(target);
+	else
+		strCopiedName = PointToName(target);
+	TreeList::RenTreeName(source, target);
+	if (!Flags.CURRENTONLY && Flags.COPYLASTTIME)
+		SrcPanel->ClearLastGetSelection();
+	return COPY_SUCCESS_MOVE;
+}
+
+#ifdef WINPORT_HAVE_SMALL_FILE_COPY
+static void ProgressUpdate(bool force, const FAR_FIND_DATA_EX &SrcData, const wchar_t *DestName);
+#endif
+
 COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 {
 	ChangePriority ChPriority(ChangePriority::NORMAL);
@@ -1510,7 +1594,10 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 
 	SetCursorType(FALSE, 0);
 
-	if (!TotalCopySize) {
+	if (const auto renamed = TryRenameDirectory(Dest))
+		return *renamed;
+
+	if (!CopyTotalsCalculated) {
 		strTotalCopySizeText.Clear();
 
 		// ! Не сканируем каталоги при создании линков
@@ -1556,8 +1643,6 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 		}
 	}
 
-	DestAttr = apiGetFileAttributes(Dest);
-
 	// Выставим признак "Тот же диск"
 	bool AllowMoveByOS = false;
 
@@ -1573,6 +1658,98 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 		SelectedPanelItems.emplace_back();
 		ConvertNameToFull(strSelName, SelectedPanelItems.back());
 	}
+
+#ifdef WINPORT_HAVE_SMALL_FILE_COPY
+	struct PendingCopy
+	{
+		FARString Source, Destination;
+		FAR_FIND_DATA_EX Data;
+		int KeepPathPos;
+	};
+	std::vector<PendingCopy> pending;
+	std::vector<SmallFileCopy::File> jobs;
+	SmallFileCopy batch(Opt.CMOpt.SmallCopyWorkers);
+	const bool parallelCopy = batch.Enabled() && !Flags.MOVE && !Flags.LINK && RPT == RP_EXACTCOPY
+			&& !UseFilter && !UpdateDiz && CountTarget == 1
+			&& !Flags.WRITETHROUGH && !Flags.COPYXATTR && !Flags.SPARSEFILES && !Flags.USECOW;
+	FARString batchDirectory;
+	auto cancelled = [&] { return CP->PollCancel(); };
+	auto flushSmallCopies = [&] {
+		if (pending.empty())
+			return true;
+		const bool staged = batch.Stage(batchDirectory.GetMB(), jobs, cancelled);
+		bool success = true;
+		for (size_t i = 0; i < pending.size(); ++i) {
+			const auto &item = pending[i];
+			if (cancelled()) {
+				success = false;
+				break;
+			}
+			if (staged && batch.Publish(i)) {
+				CurCopiedSize = item.Data.nFileSize;
+				if (ShowTotalCopySize)
+					TotalCopiedSize += item.Data.nFileSize;
+				++TotalFiles;
+				ProgressUpdate(false, item.Data, item.Destination);
+				continue;
+			}
+
+			FARString destination = Dest;
+			std::function<int()> takeSource;
+			if (staged)
+				takeSource = [&batch, i] { return batch.TakeSource(i); };
+			const auto code = ShellCopyOneFile(item.Source, item.Data, destination, item.KeepPathPos, 0, takeSource);
+			if (code == COPY_CANCEL) {
+				success = false;
+				break;
+			}
+			if (code == COPY_NEXT) {
+				const auto remaining = item.Data.nFileSize - CurCopiedSize;
+				TotalCopiedSize += remaining;
+				TotalSkippedSize += remaining;
+			}
+		}
+		batch.Clear();
+		pending.clear();
+		jobs.clear();
+		return success;
+	};
+	auto queueSmallCopy = [&](const FARString &source, const FAR_FIND_DATA_EX &data, const FARString &target,
+			int keepPathPos) -> COPY_CODES {
+		if (!parallelCopy || !batch.Enabled() || DestAttr == INVALID_FILE_ATTRIBUTES || !(DestAttr & FILE_ATTRIBUTE_DIRECTORY)
+				|| target != Dest || target.At(0) != L'/' || wcspbrk(target, L"*?")
+				|| !S_ISREG(data.dwUnixMode) || data.dwUnixMode & (S_ISUID | S_ISGID | S_ISVTX)
+				|| data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT || data.nHardLinks != 1
+				|| data.nFileSize > SmallFileCopy::FileLimit)
+			return COPY_FAILURE;
+		const wchar_t *relative = source.CPtr() + keepPathPos;
+		if (IsSlash(*relative))
+			++relative;
+		FARString destination = target;
+		AddEndSlash(destination);
+		destination += relative;
+		FARString directory = destination;
+		CutToSlash(directory);
+		const std::string &destinationBytes = destination.GetMB();
+		const char *slash = strrchr(destinationBytes.c_str(), '/');
+		const char *name = slash ? slash + 1 : destinationBytes.c_str();
+		if (!*name || strncasecmp(name, SmallFileCopy::TemporaryPrefix,
+				sizeof(SmallFileCopy::TemporaryPrefix) - 1) == 0)
+			return COPY_FAILURE;
+		if ((batchDirectory != directory || jobs.size() == SmallFileCopy::BatchLimit) && !flushSmallCopies())
+			return COPY_CANCEL;
+		batchDirectory = directory;
+		timespec mtime{};
+		WINPORT(FileTime_Win32ToUnix)(&data.ftLastWriteTime, &mtime);
+		const bool restoreMode = Flags.COPYACCESSMODE && (!(data.dwUnixMode & S_IWUSR)
+				|| (g_umask & data.dwUnixMode) != 0);
+		jobs.push_back({source.GetMB(), name, data.UnixDevice, data.UnixNode, data.nFileSize,
+				static_cast<mode_t>(data.dwUnixMode), mtime, Flags.COPYACCESSMODE, restoreMode});
+		pending.push_back({source, destination, data, keepPathPos});
+		return COPY_SUCCESS;
+	};
+#endif
+
 
 	SrcPanel->GetSelNameCompat(nullptr, FileAttr);
 	{
@@ -1628,6 +1805,7 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 				}
 				/// fprintf(stderr, "!!!!! RPT=%x for '%ls'\n", (SrcData.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT), strSelName.CPtr());
 			}
+
 
 			// KeepPathPos=PointToName(SelName)-SelName;
 
@@ -1735,8 +1913,19 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 
 				int NeedRename = !((SrcData.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
 						&& Flags.SYMLINK == COPY_SYMLINK_ASFILE && Flags.MOVE);
-				ScTree.SetFindPath(strSubName, L"*", FSCANTREE_FILESFIRST);
+				ScTree.SetFindPath(strSubName, L"*", FSCANTREE_FILESFIRST | FSCANTREE_STOP_ON_ERROR);
 				while (ScTree.GetNextName(&SrcData, strFullName)) {
+#ifdef WINPORT_HAVE_SMALL_FILE_COPY
+					if (!ScTree.IsInsideSymlink()) {
+						const auto queued = queueSmallCopy(strFullName, SrcData, strDest, KeepPathPos);
+						if (queued == COPY_SUCCESS)
+							continue;
+						if (queued == COPY_CANCEL)
+							return COPY_CANCEL;
+					}
+					if (!flushSmallCopies())
+						return COPY_CANCEL;
+#endif
 					if (UseFilter && (SrcData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
 						/*
 							Просто пропустить каталог недостаточно - если каталог помечен в
@@ -1837,6 +2026,17 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 					}
 				}
 
+				if (const int error = ScTree.GetEnumerationError()) {
+					SetEnqueuedDirectoriesAttributes();
+					WINPORT(SetLastError)(error);
+					Message(Flags.ErrorMessageFlags | MSG_ERRORTYPE, 1, Msg::Error,
+							Msg::ReadFolderError, strSelName, Msg::Ok);
+					return COPY_CANCEL;
+				}
+#ifdef WINPORT_HAVE_SMALL_FILE_COPY
+				if (!flushSmallCopies())
+					return COPY_CANCEL;
+#endif
 				if (Flags.MOVE && CopyCode == COPY_SUCCESS) {
 					TemporaryMakeWritable tmw(strSelName);
 					// if (FileAttr & FILE_ATTRIBUTE_READONLY)
@@ -2057,17 +2257,17 @@ ShellCopy::CopySymLink(const wchar_t *ExistingName, const wchar_t *NewName, cons
 }
 
 COPY_CODES ShellCopy::ShellCopyOneFile(const wchar_t *Src, const FAR_FIND_DATA_EX &SrcData,
-		FARString &strDest, int KeepPathPos, int Rename)
+		FARString &strDest, int KeepPathPos, int Rename, const std::function<int()> &TakeSource)
 {
 	for (;;) {
-		COPY_CODES out = ShellCopyOneFileNoRetry(Src, SrcData, strDest, KeepPathPos, Rename);
+		COPY_CODES out = ShellCopyOneFileNoRetry(Src, SrcData, strDest, KeepPathPos, Rename, TakeSource);
 		if (out != COPY_RETRY)
 			return out;
 	}
 }
 
 COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND_DATA_EX &SrcData,
-		FARString &strDest, int KeepPathPos, int Rename)
+		FARString &strDest, int KeepPathPos, int Rename, const std::function<int()> &TakeSource)
 {
 	CurCopiedSize = 0;	// Сбросить текущий прогресс
 
@@ -2312,7 +2512,7 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 				AskDelete = 0;
 			} else {
 				do {
-					CopyCode = ShellCopyFile(Src, SrcData, strDestPath, Append, Resume);
+					CopyCode = ShellCopyFile(Src, SrcData, strDestPath, Append, Resume, TakeSource);
 				} while (CopyCode == COPY_RETRY);
 
 				switch (CopyCode) {
@@ -2349,7 +2549,7 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 			}
 		} else {
 			do {
-				CopyCode = ShellCopyFile(Src, SrcData, strDestPath, Append, Resume);
+				CopyCode = ShellCopyFile(Src, SrcData, strDestPath, Append, Resume, TakeSource);
 			} while (CopyCode == COPY_RETRY);
 
 			if ((Append || Resume) && DestData.dwUnixMode != 0
@@ -2496,12 +2696,69 @@ static void ProgressUpdate(bool force, const FAR_FIND_DATA_EX &SrcData, const wc
 
 /////////////////////////////////////////////////////////// BEGIN OF ShellFileTransfer
 
+static bool SameFileVersion(const struct stat &a, const struct stat &b)
+{
+	return a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_size == b.st_size
+			&& a.st_mtim.tv_sec == b.st_mtim.tv_sec && a.st_mtim.tv_nsec == b.st_mtim.tv_nsec
+			&& a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
+}
+
+void ShellFileTransfer::VerifyMoveResumePrefix()
+{
+	// Use a buffered reader even if the destination was opened for direct I/O.
+	File prefix;
+	if (!prefix.Open(_strDestName, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+				OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN))
+		throw ErrnoSaver();
+
+	struct stat source{}, target{}, reader{};
+	if (sdc_fstat(_SrcFile.Descriptor(), &source) != 0
+			|| sdc_fstat(_DestFile.Descriptor(), &target) != 0
+			|| sdc_fstat(prefix.Descriptor(), &reader) != 0)
+		throw ErrnoSaver();
+
+	if (!S_ISREG(source.st_mode) || !S_ISREG(target.st_mode)
+			|| !SameFileVersion(target, reader)
+			|| (source.st_dev == target.st_dev && source.st_ino == target.st_ino)
+			|| target.st_size != _AppendPos || _AppendPos < 0 || _AppendPos > source.st_size
+			|| static_cast<uint64_t>(source.st_size) != _SrcData.nFileSize)
+		throw ErrnoSaver(EINVAL);
+
+	std::vector<char> target_bytes(std::min<int64_t>(_AppendPos, COPY_PIECE_MINIMAL));
+	for (int64_t left = _AppendPos; left > 0;) {
+		ProgressUpdate(false, _SrcData, _strDestName);
+		if (CP->PollCancel())
+			throw ErrnoSaver(ECANCELED);
+
+		DWORD chunk = static_cast<DWORD>(std::min<int64_t>(left, target_bytes.size()));
+		DWORD src_read = 0, target_read = 0;
+		if (!_SrcFile.Read(_CopyBuffer.Ptr, chunk, &src_read)
+				|| !prefix.Read(target_bytes.data(), chunk, &target_read))
+			throw ErrnoSaver();
+		if (src_read != chunk || target_read != chunk
+				|| std::memcmp(_CopyBuffer.Ptr, target_bytes.data(), chunk) != 0)
+			throw ErrnoSaver(EIO);
+		left-= chunk;
+	}
+
+	struct stat checked{};
+	if (sdc_fstat(_SrcFile.Descriptor(), &checked) != 0
+			|| sdc_fstat(_DestFile.Descriptor(), &reader) != 0)
+		throw ErrnoSaver();
+	if (!SameFileVersion(source, checked) || !SameFileVersion(target, reader))
+		throw ErrnoSaver(EIO);
+
+	_MoveResumeSource = checked;
+}
+
 ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA_EX &SrcData,
-		const FARString &strDestName, bool Append, bool Resume, ShellCopyBuffer &CopyBuffer, COPY_FLAGS &Flags)
+		const FARString &strDestName, bool Append, bool Resume, ShellCopyBuffer &CopyBuffer,
+		COPY_FLAGS &Flags, const std::function<int()> &TakeSource)
 	:
 	_SrcName(SrcName), _strDestName(strDestName), _CopyBuffer(CopyBuffer), _Flags(Flags), _SrcData(SrcData)
 {
-	if (!_SrcFile.Open(SrcName, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+	if (!(TakeSource && _SrcFile.AdoptLocalDescriptor(TakeSource()))
+			&& !_SrcFile.Open(SrcName, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
 				OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN))
 		throw ErrnoSaver();
 
@@ -2514,7 +2771,8 @@ ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA
 	}
 
 	FAR_FIND_DATA_EX DstData;
-	if (Resume) {
+	const bool verify_move_resume = Resume && _Flags.MOVE;
+	if (Resume && !verify_move_resume) {
 		DstData.Clear();
 		_AppendPos = 0;
 		Append = false;
@@ -2575,10 +2833,13 @@ ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA
 		if (!_DestFile.SetPointer(0, &_AppendPos, FILE_END)) {
 			ErrnoSaver ErSr;
 			_SrcFile.Close();
-			_DestFile.SetEnd();
+			if (!verify_move_resume)
+				_DestFile.SetEnd();
 			_DestFile.Close();
 			throw ErSr;
 		}
+		if (verify_move_resume)
+			VerifyMoveResumePrefix();
 	} else if (SrcData.nFileSize > (uint64_t)_CopyBuffer.Size && !_Flags.SPARSEFILES && !_Flags.USECOW) {
 		_DestFile.AllocationHint(SrcData.nFileSize);
 	}
@@ -2656,6 +2917,14 @@ void ShellFileTransfer::Do()
 			TotalCopiedSize+= BytesWritten;
 	}
 
+	if (_MoveResumeSource) {
+		struct stat source{};
+		if (sdc_fstat(_SrcFile.Descriptor(), &source) != 0)
+			throw ErrnoSaver();
+		if (!SameFileVersion(source, *_MoveResumeSource)
+				|| CurCopiedSize != static_cast<uint64_t>(source.st_size - _AppendPos))
+			throw ErrnoSaver(EIO);
+	}
 	_SrcFile.Close();
 
 	if (!apiIsDevNull(_strDestName))	// avoid sudo prompt when copying to /dev/null
@@ -2727,29 +2996,88 @@ static std::pair<DWORD, DWORD> LookupNextHole(const unsigned char *Data, DWORD S
 	return std::make_pair(Size, (DWORD)0);
 }
 
+DWORD ShellFileTransfer::SkipSourceHole()
+{
+#if defined(SEEK_DATA) && defined(SEEK_HOLE)
+	const auto copied = CurCopiedSize;
+	if (!_Flags.SPARSEFILES || !_TrySparseSeek || _Flags.MOVE || _Flags.WRITETHROUGH || _AppendPos != -1
+			|| !S_ISREG(_SrcData.dwUnixMode) || (_SrcData.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+			|| _SrcData.nPhysicalSize >= _SrcData.nFileSize
+			|| _SrcData.nFileSize > static_cast<uint64_t>(std::numeric_limits<off_t>::max())
+			|| copied >= _SrcData.nFileSize || copied < _SparseProbeAfter || copied % USE_PAGE_SIZE != 0)
+		return 0;
+
+	const auto offset = static_cast<off_t>(copied);
+	const int fd = _SrcFile.Descriptor();
+	off_t nextData = sdc_lseek(fd, offset, SEEK_DATA);
+	if (nextData == -1) {
+		if (errno != ENXIO) {
+			// Old kernels, virtual files and some mounted filesystems do not
+			// implement extent seeking. The buffer scan still works there.
+			_TrySparseSeek = false;
+			return 0;
+		}
+		// ENXIO means no data follows this offset. The current length
+		// distinguishes a trailing hole from an already truncated file.
+		struct stat current{};
+		if (sdc_fstat(fd, &current) != 0 || current.st_size <= offset)
+			return 0;
+		nextData = current.st_size;
+	} else if (nextData == offset) {
+		const off_t nextHole = sdc_lseek(fd, offset, SEEK_HOLE);
+		if (nextHole <= offset)
+			_TrySparseSeek = false;
+		else
+			_SparseProbeAfter = nextHole;
+	}
+
+	constexpr off_t maxSkip = 32 * 1024 * 1024;
+	const off_t boundedEnd = std::min(nextData, static_cast<off_t>(_SrcData.nFileSize));
+	const DWORD skip = boundedEnd > offset
+			? static_cast<DWORD>(std::min(boundedEnd - offset, maxSkip) / USE_PAGE_SIZE * USE_PAGE_SIZE)
+			: 0;
+	if (!_SrcFile.SetPointer(offset + skip, nullptr, FILE_BEGIN))
+		throw ErrnoSaver();
+	if (skip)
+		return PieceWriteHole(skip);
+#endif
+	return 0;
+}
+
 DWORD ShellFileTransfer::PieceCopy()
 {
+	if (_SourceAtEnd)
+		return 0;
+
+	if (const auto skipped = SkipSourceHole())
+		return skipped;
+
 #if defined(COW_SUPPORTED) && defined(__linux__)
-	if (_Flags.USECOW)
+	if (_Flags.USECOW && _TryCopyFileRange)
 		for (;;) {
 			ssize_t sz = copy_file_range(_SrcFile.Descriptor(), nullptr, _DestFile.Descriptor(), nullptr,
 					_CopyBuffer.Size, 0);
 
-			if (sz >= 0)
+			if (sz > 0)
 				return (DWORD)sz;
 
-			if (errno == EXDEV) {
-				fprintf(stderr, "copy_file_range returned EXDEV, fallback to usual copy\n");
+			if (sz == 0 || errno == EXDEV || errno == ENOSYS || errno == EOPNOTSUPP) {
+				// No bytes moved in this call. Continue from the existing
+				// offsets and avoid repeating an unsupported request.
+				_TryCopyFileRange = false;
 				break;
 			}
+			if (errno == EINTR)
+				continue;
 
 			RetryCancel(Msg::CopyWriteError, _strDestName);
 		}
 #endif
 
 	DWORD BytesRead, BytesWritten;
+	bool atEnd = false;
 
-	while (!_SrcFile.Read(_CopyBuffer.Ptr, _CopyBuffer.Size, &BytesRead)) {
+	while (!_SrcFile.ReadWithEnd(_CopyBuffer.Ptr, _CopyBuffer.Size, &BytesRead, atEnd)) {
 		RetryCancel(Msg::CopyReadError, _SrcName);
 	}
 
@@ -2785,13 +3113,15 @@ DWORD ShellFileTransfer::PieceCopy()
 			throw ErrnoSaver();
 		if (!_DestFile.SetEnd())
 			throw ErrnoSaver();
+		_SourceAtEnd = atEnd;
 		return BytesRead;
 	}
 
 	if (BytesWritten < BytesRead) {		// if written less than read then need to rewind source file by difference
 		if (!_SrcFile.SetPointer((INT64)BytesWritten - (INT64)BytesRead, nullptr, FILE_CURRENT))
 			throw ErrnoSaver();
-	}
+	} else
+		_SourceAtEnd = atEnd;
 
 	return BytesWritten;
 }
@@ -2808,7 +3138,12 @@ DWORD ShellFileTransfer::PieceWriteHole(DWORD Size)
 DWORD ShellFileTransfer::PieceWrite(const void *Data, DWORD Size)
 {
 	DWORD BytesWritten = 0;
-	while (!_DestFile.Write(Data, Size, &BytesWritten)) {
+	for (;;) {
+		if (_DestFile.Write(Data, Size, &BytesWritten)) {
+			if (BytesWritten || Size == 0)
+				break;
+			WINPORT(SetLastError)(EIO);
+		}
 		RetryCancel(Msg::CopyWriteError, _strDestName);
 	}
 	_LastWriteWasHole = false;
@@ -2827,7 +3162,7 @@ static dev_t GetRDev(FARString SrcName)
 }
 
 int ShellCopy::ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &SrcData, FARString &strDestName,
-		int Append, int Resume)
+		int Append, int Resume, const std::function<int()> &TakeSource)
 {
 	OrigScrX = ScrX;
 	OrigScrY = ScrY;
@@ -2853,7 +3188,7 @@ int ShellCopy::ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &Src
 
 	try {
 #if defined(COW_SUPPORTED) && defined(__APPLE__)
-		if (Flags.USECOW) {
+		if (Flags.USECOW && !Append && !Resume) {
 			const std::string mbSrc = Wide2MB(SrcName);
 			const std::string &mbDest = strDestName.GetMB();
 			int r = clonefile(mbSrc.c_str(), mbDest.c_str(), 0);
@@ -2876,7 +3211,7 @@ int ShellCopy::ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &Src
 		}
 #endif
 
-		ShellFileTransfer(SrcName, SrcData, strDestName, Append != 0, Resume != 0, CopyBuffer, Flags).Do();
+		ShellFileTransfer(SrcName, SrcData, strDestName, Append != 0, Resume != 0, CopyBuffer, Flags, TakeSource).Do();
 		return CP->Cancelled() ? COPY_CANCEL : COPY_SUCCESS;
 	} catch (ErrnoSaver &ErSr) {
 		_localLastError = ErSr.Get();
@@ -3320,9 +3655,9 @@ bool ShellCopy::CalcTotalSize()
 			{
 				DirInfo di;
 				CP->SetScanName(strSelName);
-				int __Ret = di.FromFS(strSelName,
-					((Flags.SYMLINK == COPY_SYMLINK_ASFILE) ? GETDIRINFO_SCANSYMLINK : 0),
-					UseFilter ? Filter : nullptr);
+				const DWORD dirInfoFlags = GETDIRINFO_COPY_PREFLIGHT
+						| (Flags.SYMLINK == COPY_SYMLINK_ASFILE ? GETDIRINFO_SCANSYMLINK : 0);
+				int __Ret = di.FromFS(strSelName, dirInfoFlags, UseFilter ? Filter : nullptr);
 				if (__Ret <= 0) {
 					ShowTotalCopySize = false;
 					PreRedraw.Pop();
@@ -3352,5 +3687,6 @@ bool ShellCopy::CalcTotalSize()
 	TotalCopySize = TotalCopySize * CountTarget;
 	InsertCommas(TotalCopySize, strTotalCopySizeText);
 	PreRedraw.Pop();
+	CopyTotalsCalculated = true;
 	return true;
 }

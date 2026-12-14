@@ -383,6 +383,7 @@ struct CopyMoveOptions
 	int HowCopySymlink;
 	int SparseFiles;
 	int UseCOW;
+	int SmallCopyWorkers;
 };
 
 struct DeleteOptions
