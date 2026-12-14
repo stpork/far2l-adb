@@ -98,17 +98,24 @@ def run(executable, scenario, batch_selected):
         right.mkdir()
         selected = scenario == "selected"
         source, target = (left, right) if selected else (left / "workload", right / "workload")
-        make_files(source)
+        queued_replacement = scenario == "replace-queued-source"
+        make_files(source, 16 if queued_replacement else 160)
         if scenario == "nested":
             make_files(source / "alpha", 16, 200)
             make_files(source / "beta", 16, 400)
         original = manifest(source)
         expected = {name: original[name] for name in sorted(original)[:24]} if selected else original.copy()
         target.mkdir(exist_ok=True)
-        conflict = target / "f0001.dat"
+        if queued_replacement:
+            # One batch, in the same readdir order as the copy cursor.
+            order = [item.name for item in source.iterdir()]
+            conflict = target / order[1]
+            queued_name = order[2]
+        else:
+            conflict = target / "f0001.dat"
         if scenario in ("skip", "replace-source", "replace-queued-source"):
             conflict.write_bytes(ORIGINAL)
-            conflict.chmod(0o600)
+            conflict.chmod(stat.S_IMODE((source / conflict.name).stat().st_mode))
             skipped = manifest(target)
 
         options = ["-set:Language.Main=English", "-set:System.SmallCopyWorkers=4",
@@ -135,7 +142,9 @@ def run(executable, scenario, batch_selected):
                 if conflict.read_bytes() != ORIGINAL:
                     raise RuntimeError("batch modified a conflict before the dialog was answered")
                 if scenario in ("replace-source", "replace-queued-source"):
-                    filename = "f0002.dat" if scenario == "replace-queued-source" else conflict.name
+                    filename = queued_name if queued_replacement else conflict.name
+                    if queued_replacement and (target / filename).exists():
+                        raise RuntimeError("the next source was already published")
                     source_file = source / filename
                     old = source_file.stat()
                     replacement = root / "replacement"
