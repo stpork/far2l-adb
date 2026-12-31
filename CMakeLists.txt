@@ -285,6 +285,7 @@ endif()
 
 ##############################
 # plugins directives
+include(cmake/RemovePlugin.cmake)
 
 if (NOT DEFINED ALIGN OR ALIGN)
     message(STATUS "ALIGN plugin enabled")
@@ -698,9 +699,7 @@ if (NOT DEFINED MTP OR MTP)
     endif()
 else()
     message(STATUS "${ColorRed}MTP plugin disabled due to MTP=${MTP}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/mtp/plug/mtp.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(mtp wide)
 endif()
 
 ##############################

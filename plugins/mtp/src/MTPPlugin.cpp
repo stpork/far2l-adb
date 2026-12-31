@@ -1054,7 +1054,7 @@ int MTPPlugin::GetFiles(PluginPanelItem* panel_item, int items_number, int move,
                 }
             } else {
                 pi.decision = (d == OverwriteDialog::D_OVERWRITE) ? DL_OVERWRITE : DL_SKIP;
-                if (pi.decision == DL_OVERWRITE) pi.approved = ApprovedDestination(fs);
+                if (pi.decision == DL_OVERWRITE) pi.approved = ApprovedDestination::Version(fs);
                 if (pi.decision == DL_OVERWRITE && !original_destinations.emplace(fs.st_dev, fs.st_ino).second) {
                     WINPORT(SetLastError)(EEXIST);
                     return FALSE;
