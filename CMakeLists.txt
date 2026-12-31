@@ -285,6 +285,7 @@ endif()
 
 ##############################
 # plugins directives
+include(cmake/RemovePlugin.cmake)
 
 if (NOT DEFINED ALIGN OR ALIGN)
     message(STATUS "ALIGN plugin enabled")
@@ -708,9 +709,7 @@ if (NOT DEFINED PREVIEW OR PREVIEW)
     add_subdirectory (plugins/preview)
 else()
     message(STATUS "${ColorRed}PREVIEW plugin disabled due to PREVIEW=${PREVIEW}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/preview/plug/preview.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(preview wide)
 endif()
 ##############################
 # common install directives
