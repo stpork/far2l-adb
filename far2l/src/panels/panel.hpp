@@ -36,8 +36,10 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "scrobj.hpp"
 #include "panelctype.hpp"
 #include "FARString.hpp"
+#include <optional>
 
 class DizList;
+struct Bookmark;
 
 struct PanelViewSettings
 {
@@ -298,7 +300,8 @@ public:
 	virtual void DeleteDiz(const wchar_t *Name){};
 	virtual void GetDizName(FARString &strDizName){};
 	virtual void FlushDiz(){};
-	virtual void CopyDiz(const wchar_t *Name, const wchar_t *DestName, DizList *DestDiz){};
+	virtual void DizRenameSaved(const wchar_t *Name, const DizList &committed) {}
+	virtual bool CopyDiz(const wchar_t *Name, const wchar_t *DestName, DizList *DestDiz){ return false; }
 	virtual int IsFullScreen() { return ViewSettings.FullScreen; };
 	virtual int IsDizDisplayed() { return FALSE; };
 	virtual int IsColumnDisplayed(int Type) { return FALSE; };
@@ -328,7 +331,8 @@ public:
 	virtual const void *GetItem(int) { return nullptr; };
 
 	bool ExecShortcutFolder(int Pos);
-	bool SaveShortcutFolder(int Pos);
+	bool ExecShortcutFolder(Bookmark &bookmark);
+	std::optional<int> SaveShortcutFolder(int Pos, const Bookmark *displayed = nullptr);
 
 	static void EndDrag();
 	virtual void Hide();

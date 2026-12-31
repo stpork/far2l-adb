@@ -2620,6 +2620,12 @@ a funkcióbillentyűsort
 a vágólapra másolja.
     #Ctrl-U#             Leveszi a keresés találatáról a kiemelést.
 
+    #[Shift-]Tab, Enter# Select previous/next link
+    or #mouse click#     (for URLs starting with https:, http: or mailto:)
+                       in visible part of document (by #[Shift-]Tab#) and open
+                       selected link in system default browser (by #Enter#)
+                       (see checkbox "Enable URL links" in ~Viewer settings~@ViewerSettings@)
+
     Lásd még a ~nézőke makróinak~@KeyMacroViewerList@ listáját.
 
     Megjegyzések:
@@ -2850,6 +2856,7 @@ kurzorpozícióba
    #Ctrl-Shift-0...9#        0-tól 9-ig könyvjelzőt tesz az aktuális
 kurzorpozícióba
    #BalCtrl-0...9#           A 0...9-es könyvjelzőre ugrik
+   #Ctrl-Enter#              Follow link (for URLs starting with https:, http: or mailto:) under cursor in system default browser
    #Shift-Enter#             Beszúrja az aktív panelről az aktuális
 fájlnevet a kurzorpozícióba
    #Ctrl-Shift-Enter#        Beszúrja a passzív panelről az aktuális
@@ -3435,13 +3442,17 @@ $ #Mappa gyorsbillentyűk#
     A mappa gyorsbillentyűkkel a sűrűn használt mappákat egyszerűbben érhetjük
 el, ha a #Ctrl-Shift-0...9# kombináció lenyomásával gyorsbillentyűt rendelünk
 az aktív panel aktuális mappájához. A gyorsbillentyűkhöz rendelt mappákra a
-#JobbCtrl-0...9# lenyomásával válthatunk. Ha a gyorsbillentyűket szövegbeviteli
-sorban használjuk, a FAR beilleszti a sorba a mappa elérési útvonalát.
+#JobbCtrl-0...9# lenyomásával válthatunk. Egy számhoz több mappa is
+rendelhető. Ilyenkor a megjelenő menüből választhatunk. Szövegbeviteli
+sorban a FAR beilleszti a kiválasztott mappa elérési útvonalát.
 
     A ~Parancsok menü~@CmdMenu@ #Mappa gyorsbillentyűk# menüpontjában
 megnézhetjük, beállíthatjuk, szerkeszthetjük vagy törölhetjük a mappákhoz
 rendelt gyorsbillentyűket. A menüben az #Ins# lenyomása a FAR aktív paneljének
-elérési útvonalát rendeli hozzá az aktuális gyorsbillentyűhöz.
+elérési útvonalát hozzáadja az aktuális gyorsbillentyűhöz. A #Jobbra#
+billentyű megnyitja a kiválasztott számhoz tartozó mappák listáját.
+Az #F4# billentyűvel az elérési út és a név szerkeszthető. Ha a név üres,
+a menü az elérési utat jeleníti meg.
 
     Szerkesztéssel (#F4#) pluginnel emulált panelekhez nem rendelhetünk
 gyorsbillentyűt.
