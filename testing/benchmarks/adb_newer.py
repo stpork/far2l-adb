@@ -40,7 +40,7 @@ struct ADBDevice {
     plugin,'class NewerPairs', '// mkdir -p on host') + r'''
 constexpr int kClockSkewWarnSec=86400,kClockSkewWarnThrottleSec=60;
 ''' + section(plugin,'static uint64_t GetAdbSize(', '// Overwrite-dialog viewer:') + section(
-    plugin,'static void FillFileMeta(', 'static bool PlanLocalConflict(') + r'''
+    plugin,'static void FillFileMeta(', 'static ApprovedDestination ApprovePullTarget(') + r'''
 void compare(std::shared_ptr<ADBDevice> source,std::shared_ptr<ADBDevice> target,
              size_t count,bool batch,bool dialog){
     auto& src=*source;

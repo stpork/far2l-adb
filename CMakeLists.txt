@@ -285,6 +285,7 @@ endif()
 
 ##############################
 # plugins directives
+include(cmake/RemovePlugin.cmake)
 
 if (NOT DEFINED ALIGN OR ALIGN)
     message(STATUS "ALIGN plugin enabled")
@@ -628,9 +629,7 @@ if (NOT DEFINED ADB OR ADB)
     add_subdirectory (plugins/adb)
 else()
     message(STATUS "${ColorRed}ADB plugin disabled due to ADB=${ADB}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/adb/plug/adb.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(adb wide)
 endif()
 
 if (NOT DEFINED MTP OR MTP)

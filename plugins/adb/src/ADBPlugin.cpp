@@ -381,6 +381,12 @@ static void FillFileMeta(std::shared_ptr<ADBDevice> adb, const std::string& path
 	}
 }
 
+static ApprovedDestination ApprovePullTarget(const struct stat& st) {
+	// PullItem creates its staging directory inside an existing container.
+	// This updates the container's timestamps, but must not change its identity.
+	return S_ISDIR(st.st_mode) ? ApprovedDestination(st) : ApprovedDestination::Version(st);
+}
+
 static bool PlanLocalConflict(const std::shared_ptr<ADBDevice>& adb,
 		const std::string& srcPath, const std::string& localDst, bool isDir, bool multiple,
 		const struct stat& st, int& overwriteMode, int& act, ApprovedDestination& replace,
@@ -397,7 +403,7 @@ static bool PlanLocalConflict(const std::shared_ptr<ADBDevice>& adb,
 	                         MakeOverwriteViewer(adb, srcPath, isDir),
 	                         MakeOverwriteViewer(nullptr, localDst, isDir));
 	if (act == CA_ABORT) return false;
-	if (act == CA_PROCEED || act == CA_NEWER) replace = ApprovedDestination(st);
+	if (act == CA_PROCEED || act == CA_NEWER) replace = ApprovePullTarget(st);
 	if (replace.exists && !original_destinations.emplace(st.st_dev, st.st_ino).second) {
 		WINPORT(SetLastError)(EEXIST);
 		return false;
@@ -1560,7 +1566,7 @@ bool ADBPlugin::ShiftF6Rename() {
 				                         MakeOverwriteViewer(_adbDevice, srcPath,  it.is_dir),
 				                         MakeOverwriteViewer(nullptr,    localDst, it.is_dir));
 				if (act == CA_ABORT || act == CA_SKIP) return true;
-				if (act != CA_RENAME) replace = ApprovedDestination(st);
+				if (act != CA_RENAME) replace = ApprovePullTarget(st);
 				if (act == CA_RENAME) {
 					std::string fresh = FindFreeLocalName(localDst);
 					if (fresh.empty()) return true;
@@ -2649,7 +2655,7 @@ int ADBPlugin::RunTransfer(PluginPanelItem *items, int itemsCount, bool is_uploa
 			u.execute = [adb, is_upload, isDir, move, dst_exists,
 			             localPath, devicePath,
 			             expected = is_upload && dst_exists ? destinations[i] : ADBDevice::Destination{},
-			             approved = !is_upload && dst_exists ? ApprovedDestination(prior) : ApprovedDestination{},
+			             approved = !is_upload && dst_exists ? ApprovePullTarget(prior) : ApprovedDestination{},
 			             itemSize, idx = std::move(idx)](ProgressTracker& tr) -> int {
 				DBG("RunTransfer unit: is_upload=%d isDir=%d dst_exists=%d local='%s' device='%s'\n",
 					is_upload, isDir, dst_exists, localPath.c_str(), devicePath.c_str());

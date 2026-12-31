@@ -7,7 +7,8 @@ check('ADB local overwrite choices', r'''
 #include <string>
 #include <set>
 #include <unordered_set>
-#include <StagedFile.h>
+#include "utils/src/StagedFile.cpp"
+#include <fstream>
 enum {CA_SKIP,CA_RENAME,CA_ABORT,CA_NEWER,CA_PROCEED};
 struct ADBDevice{};
 struct ProgressState{};
@@ -21,8 +22,25 @@ int CheckOverwrite(std::wstring,bool,bool,int&,ProgressState&,uint64_t,int64_t,u
 std::string FindFreeLocalName(std::string path,std::unordered_set<std::string>* reserved){
     return reserved->insert(path+".new").second ? path+".new" : "";
 }
-''' + section(adb,'static bool PlanLocalConflict(', '// The batch runs serially.') + r'''
-int main(){
+''' + section(adb,'static ApprovedDestination ApprovePullTarget(', '// The batch runs serially.') + r'''
+int main(int argc, char **argv){
+    assert(argc==2 && !chdir(argv[1]));
+    std::ofstream("dest") << "old";
+    struct stat prior{};
+    assert(!lstat("dest",&prior));
+    StagedFile transfer("dest",ApprovePullTarget(prior));
+    assert(transfer);
+    std::ofstream(transfer.Path()) << "download";
+    std::ofstream("dest") << "newer";
+    assert(!transfer.Publish() && errno==ESTALE);
+    std::string value;
+    assert(std::ifstream("dest") >> value && value=="newer");
+    assert(!mkdir("container",0700));
+    struct stat dir{};
+    assert(!lstat("container",&dir));
+    auto approved=ApprovePullTarget(dir);
+    std::ofstream("container/child") << "sibling";
+    assert(approved.Matches("container"));
     struct stat st{};st.st_ino=12;
     int mode=0,act=-1;
     std::set<std::pair<dev_t,ino_t>> original;
