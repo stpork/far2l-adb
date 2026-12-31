@@ -15,10 +15,12 @@ close = section('plugins/memo/src/memo.cpp', '  if (Msg == DN_CLOSE)', '  return
 stage = (ROOT / 'utils/src/StagedFile.cpp').read_text()
 stage = stage.replace('if (!_approved.Matches(_destination)) return false;',
                       'if (!_approved.Matches(_destination)) return false; before_claim();')
-stage = stage.replace('if (_approved.MatchesAfterRename(previous))',
-                      'after_claim(); if (_approved.MatchesAfterRename(previous))')
-stage = stage.replace('static int RenameWithFlags(const char *from, const char *to, bool swap)\n{',
-                      'static int RenameWithFlags(const char *from, const char *to, bool swap)\n{'
+stage = stage.replace('if (_io.rename_with_flags(_stage_fd, "item", _destination.c_str(), true)',
+                      'before_claim(); if (_io.rename_with_flags(_stage_fd, "item", _destination.c_str(), true)')
+stage = stage.replace('if (MatchesMovedAt(_stage_fd, "previous", _approved.snapshot)) {',
+                      'after_claim(); if (MatchesMovedAt(_stage_fd, "previous", _approved.snapshot)) {')
+stage = stage.replace('int StageRename(int dir, const char *from, const char *to, bool exchange)\n{',
+                      'int StageRename(int dir, const char *from, const char *to, bool exchange)\n{'
                       'if (portable) {errno=ENOTSUP;return -1;}')
 check('Memo preserves external edits at save/delete and editor text after a short write', r'''
 #include <functional>

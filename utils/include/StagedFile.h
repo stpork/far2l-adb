@@ -1,52 +1,87 @@
 #pragma once
 
 #include <string>
+#include <functional>
 #include <string_view>
-#include <sys/types.h>
 #include <sys/stat.h>
+#include <cstdlib>
+#include <cstdio>
+#include <fcntl.h>
+#include <unistd.h>
 
-// An empty approval authorizes creation only. Capture identity before asking
-// the user, not when a queued transfer eventually starts.
+int StageRename(int dir, const char *from, const char *to, bool exchange);
+int CopyAccessACL(int source, int destination);
+
+// Plugins can supply the host's file operations. Other callers use POSIX.
+struct StageIO
+{
+	int (*open_file)(const char *, int, unsigned) = [](const char *path, int flags, unsigned mode) {
+		return open(path, flags, mode);
+	};
+	char *(*resolve)(const char *, char *) = realpath;
+	int (*copy_acl)(int, int) = CopyAccessACL;
+	int (*stat_entry)(const char *, struct stat *) = lstat;
+	int (*rename_with_flags)(int, const char *, const char *, bool) = StageRename;
+	int (*rename_entry)(const char *, const char *) = rename;
+	int (*link_entry)(const char *, const char *) = link;
+	int (*unlink_entry)(const char *) = unlink;
+	int (*remove_dir)(const char *) = rmdir;
+	int (*set_owner)(const char *, uid_t, gid_t) = lchown;
+	int (*set_mode)(int, mode_t) = fchmod;
+	bool (*make_private_dir)(std::string &) = nullptr;
+	int (*truncate_file)(int, off_t) = ftruncate;
+};
+
+// Capture before prompting. An empty approval permits creation only.
 struct ApprovedDestination
 {
-	dev_t device{};
-	ino_t inode{};
 	bool exists = false;
+	struct stat snapshot{};
+
 	bool watch_version = false;
-	timespec changed{}, modified{};
-	off_t size{};
-	mode_t mode{};
 	mode_t permissions = 0600;
 
 	ApprovedDestination() = default;
-	explicit ApprovedDestination(const struct stat &s) : device(s.st_dev), inode(s.st_ino), exists(true) {}
+	explicit ApprovedDestination(const struct stat &s) : exists(true), snapshot(s) {}
 	static ApprovedDestination Version(const struct stat &s, bool preserve_permissions = false);
-	bool Matches(const std::string &path) const;
-	bool MatchesAfterRename(const std::string &path) const;
+	bool CaptureRegularFile(std::string &path, struct stat &target, const StageIO &io = {});
+	bool Matches(const std::string &path, const StageIO &io = {}) const;
 };
 
-// Stage a complete local result on the same filesystem as its destination.
+// Write and close Path() before publishing. The private directory is on the
+// destination filesystem so the final rename cannot cross devices.
 class StagedFile
 {
-	std::string _directory;
-	std::string _path;
 	std::string _destination;
 	ApprovedDestination _approved;
-	bool _keep_backup = false;
+	StageIO _io;
+	std::string _directory;
+	std::string _path;
+	int _parent_fd = -1;
+	int _stage_fd = -1;
+	bool _keep = false;
+	bool _copied = false;
+	bool _preserve_access = false;
 
-	bool CommitVersion(bool remove);
+	bool PublishTree();
 
 public:
-	explicit StagedFile(const std::string &destination, ApprovedDestination approved = {});
+	explicit StagedFile(const std::string &destination, const ApprovedDestination &approved = {});
+	StagedFile(const std::string &destination, const ApprovedDestination &approved,
+			const std::string &parent, const StageIO &io = {});
 	~StagedFile();
 	StagedFile(const StagedFile &) = delete;
 	StagedFile &operator=(const StagedFile &) = delete;
 
 	explicit operator bool() const { return !_path.empty(); }
 	const std::string &Path() const { return _path; }
+	int DirectoryFD() const { return _stage_fd; } // Borrowed until destruction.
 	const std::string &Directory() const { return _directory; }
-	bool Publish();
 	bool RemoveApproved();
+	bool PublishedByCopy() const { return _copied; }
+	// A caller that can safely update the approved inode may handle a denied
+	// ownership change. The callback borrows the private staging directory fd.
+	bool Publish(bool inherit_parent = false, const std::function<bool(int)> &on_owner_denied = {});
 };
 
 bool IsLocalFileName(std::string_view name);
