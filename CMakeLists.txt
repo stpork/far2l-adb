@@ -675,8 +675,14 @@ if (${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
     set(FAR2L_SYMBOLS_DIR "${CMAKE_SOURCE_DIR}/.symbols" CACHE PATH "Archive macOS dSYMs outside the application")
     set(FIXUP_SCRIPT packaging/osx/FixupBundle.cmake)
     configure_file(${FIXUP_SCRIPT}.in ${PROJECT_BINARY_DIR}/${FIXUP_SCRIPT} @ONLY)
+    # A reused build tree can still contain scripts from a previously enabled Python plugin.
+    set(APP_PLUGIN_EXCLUDES)
+    if(NOT PYTHON)
+        set(APP_PLUGIN_EXCLUDES REGEX "/Contents/MacOS/Plugins/python$" EXCLUDE)
+    endif()
     install(DIRECTORY ${APP_DIR}/${APP_NAME}.app DESTINATION . USE_SOURCE_PERMISSIONS
         COMPONENT app EXCLUDE_FROM_ALL
+        ${APP_PLUGIN_EXCLUDES}
         PATTERN "CMakeFiles" EXCLUDE PATTERN "*.dSYM" EXCLUDE
         PATTERN "Frameworks" EXCLUDE PATTERN "__pycache__" EXCLUDE)
     install(SCRIPT ${PROJECT_BINARY_DIR}/${FIXUP_SCRIPT} COMPONENT app EXCLUDE_FROM_ALL)

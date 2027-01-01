@@ -4,9 +4,32 @@ From the repository root, with the Homebrew dependencies installed:
 
 ```sh
 ./build.sh release       # standalone _release/package/far2l.app
-./build.sh release dmg   # the same app preparation, plus _release/*.dmg
+./build.sh release dmg   # Developer ID app and DMG, both notarized and stapled
 ./build.sh debug         # standalone _debug/package/far2l.app, without stripping
 ```
+
+The standard `build.sh` builds omit the optional Python plugin and interpreter.
+Python 3 is still a build tool for preparing symbols and checking the package.
+
+### Developer ID distribution
+
+On macOS, `./build.sh release dmg` requires a Developer ID Application identity
+with its private key in Keychain. Select its 40-character fingerprint from
+`security find-identity -v -p codesigning`. Store the fingerprint alone in
+`~/.appstoreconnect/far2l/signing-identity` or set `FAR2L_CODESIGN_CERT`.
+Run `xcrun notarytool store-credentials far2l-notary` once to configure the
+Keychain profile. Set `FAR2L_NOTARY_PROFILE` to use another profile. Keep all
+credentials and local settings outside the checkout.
+
+The release command signs nested code first with hardened runtime and secure
+timestamps. Data files live in `Contents/Resources` with relative links from
+their original locations. The command submits a ZIP of the app to Apple,
+staples the accepted ticket to the app, and packages that same app using CPack.
+It then signs, submits and staples the DMG. Both products must pass signature,
+ticket and Gatekeeper checks. The command prints each Apple submission ID.
+Use `xcrun notarytool log ID --keychain-profile far2l-notary` for rejection details.
+
+### Local builds
 
 The `install/far2l.app` inside each build directory is the working build output.
 The `package/far2l.app` is the distributable copy with its bundled dependencies
@@ -41,8 +64,9 @@ cmake --build _release
 FAR2L_CODESIGN_CERT=- cmake --install _release --component app --prefix "$PWD/_release/package"
 ```
 
-`FAR2L_CODESIGN_CERT` selects the signing identity; `build.sh` defaults to ad-hoc
-signing (`-`). Signature errors stop packaging. Do not use `cmake --install --strip`
+For local builds without a release DMG, `FAR2L_CODESIGN_CERT` selects the signing
+identity and `build.sh` defaults to ad-hoc signing (`-`). Signature errors stop
+packaging. Do not use `cmake --install --strip`
 or `CPACK_STRIP_FILES`; they can remove local names needed by the crash logger.
 
 For offline symbolication, locate the image in the manifest and check the UUID:

@@ -11,7 +11,7 @@ Usage: $0 [debug|release] [full] [dmg] [clean|clear]
 Commands:
   debug|release  Build the specified configuration (default: debug)
   full           Enable AWS, SMB, and NFS netrocks plugins
-  dmg            Also package a macOS DragNDrop DMG (a standalone .app is always prepared)
+  dmg            Also package a macOS DMG (release signs and notarizes both products)
   clean|clear    When used alone, remove recognized out-of-source build trees.
                  When used with debug/release, clean the build directory first.
 EOF
@@ -91,7 +91,7 @@ cd "$DIR"
 # Always configure: a failed CMake run leaves CMakeCache.txt behind, but no
 # usable build graph.  Reconfiguring is also how CMake picks up source edits.
 cmake -G Ninja -DCMAKE_BUILD_TYPE="$TYPE" \
-    -DPYTHON=yes \
+    -DPYTHON=NO \
     -DCMAKE_PREFIX_PATH=/opt/homebrew \
     -DCMAKE_INSTALL_RPATH=/opt/homebrew/lib \
     -DCMAKE_BUILD_RPATH=/opt/homebrew/lib \
@@ -110,13 +110,16 @@ if [[ -e package/far2l.app ]]; then
         echo "Unrecognized application bundle: $PWD/package/far2l.app" >&2
         exit 1
     }
-    rm -rf -- ./package/far2l.app
 fi
-export FAR2L_CODESIGN_CERT="${FAR2L_CODESIGN_CERT:--}"
-cmake --install . --component app --prefix "$PWD/package" --config "$TYPE"
+if [[ "$TYPE" == Release && "$DMG" == 1 && "$(uname -s)" == Darwin ]]; then
+    python3 -B "$SD/packaging/osx/sign_release.py"
+else
+    rm -rf -- ./package/far2l.app
+    export FAR2L_CODESIGN_CERT="${FAR2L_CODESIGN_CERT:--}"
+    cmake --install . --component app --prefix "$PWD/package" --config "$TYPE"
+    if (( DMG )); then
+        cpack -G DragNDrop -C "$TYPE"
+    fi
+fi
 echo "Application: $PWD/package/far2l.app"
 echo "Debug symbols: ${FAR2L_SYMBOLS_DIR:-$SD/.symbols}"
-
-if (( DMG )); then
-    cpack -G DragNDrop -C "$TYPE"
-fi
